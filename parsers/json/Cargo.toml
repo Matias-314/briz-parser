@@ -7,3 +7,7 @@ license.workspace = true
 
 [dependencies]
 ulp-core = { path = "../../core" }
+
+[[example]]
+name = "json_dom_ffi"
+crate-type = ["staticlib"]
