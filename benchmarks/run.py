@@ -88,6 +88,11 @@ def datasets(simdjson):
         (ROOT / path).write_bytes(data.encode("utf-8"))
         yield path
     yield simdjson / "jsonexamples/twitter.json"
+    path = directory / "long-strings.json"
+    text = ("texto largo con UTF-8 · café y delimitadores {[]} " * 256) + '\n"fin"'
+    data = json.dumps([text] * 256, separators=(",", ":"), ensure_ascii=False)
+    (ROOT / path).write_bytes(data.encode("utf-8"))
+    yield path
 
 
 def main():
@@ -111,7 +116,7 @@ def main():
     rows = []
     for index, path in enumerate(datasets(simdjson)):
         digest = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
-        first = ("simdjson", "yyjson", "ulp-json")[index % 3]
+        first = ("simdjson", "yyjson", "ulp-scalar", "ulp-avx2")[index % 4]
         output = run(binary, path, str(args.samples), str(args.target_ms), first, capture=True)
         rows.extend([[path.name, digest, first, *row] for row in csv.reader(output.splitlines())])
 

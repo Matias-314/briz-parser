@@ -16,10 +16,12 @@
 
 using Clock = std::chrono::steady_clock;
 
-extern "C" bool ulp_benchmark_parse_json(const char *input, std::size_t length);
+extern "C" bool ulp_benchmark_has_avx2();
+extern "C" bool ulp_benchmark_parse_json(const char *input, std::size_t length, bool prefer_avx2);
 
+template <bool PreferAvx2>
 bool parse_ulp(const simdjson::padded_string &input) {
-    return ulp_benchmark_parse_json(input.data(), input.size());
+    return ulp_benchmark_parse_json(input.data(), input.size(), PreferAvx2);
 }
 
 bool parse_simdjson(const simdjson::padded_string &input) {
@@ -45,12 +47,13 @@ void verify_adapters() {
         yyjson_read(valid.data(), valid.size(), YYJSON_READ_NOFLAG), &yyjson_doc_free);
     if (!document ||
         yyjson_get_int(yyjson_arr_get(yyjson_obj_get(yyjson_doc_get_root(document.get()), "value"), 0)) != 42 ||
-        !parse_ulp(valid)) {
+        !parse_ulp<false>(valid) || !parse_ulp<true>(valid)) {
         throw std::runtime_error("yyjson or ULP: valid document failed");
     }
     for (const std::string_view invalid : {"[1,]", "{} {}", "\"\\x\"", "\"\xc0\xaf\""}) {
         const simdjson::padded_string bytes(invalid);
-        if (parse_simdjson(bytes) || parse_yyjson(bytes) || parse_ulp(bytes)) {
+        if (parse_simdjson(bytes) || parse_yyjson(bytes) ||
+            parse_ulp<false>(bytes) || parse_ulp<true>(bytes)) {
             throw std::runtime_error("an adapter accepted invalid JSON");
         }
     }
@@ -116,8 +119,7 @@ int main(int argc, char **argv) {
         const int samples = std::stoi(argv[2]);
         const int target_ms = std::stoi(argv[3]);
         const std::string_view first_parser(argv[4]);
-        if (samples < 1 || samples > 1000 || target_ms < 1 || target_ms > 1000 ||
-            (first_parser != "simdjson" && first_parser != "yyjson" && first_parser != "ulp-json")) {
+        if (samples < 1 || samples > 1000 || target_ms < 1 || target_ms > 1000) {
             throw std::runtime_error("invalid benchmark configuration");
         }
         std::ifstream source(argv[1], std::ios::binary);
@@ -127,18 +129,23 @@ int main(int argc, char **argv) {
         const std::string bytes((std::istreambuf_iterator<char>(source)), {});
         const simdjson::padded_string input(bytes);
         struct Adapter {
+            const char *id;
             const char *name;
             std::string implementation;
             bool (*parse)(const simdjson::padded_string &);
         };
-        std::array<Adapter, 3> adapters{{
-            {"simdjson", simdjson::get_active_implementation()->name(), parse_simdjson},
-            {"yyjson", "default", parse_yyjson},
-            {"ulp-json", "scalar", parse_ulp},
+        std::array<Adapter, 4> adapters{{
+            {"simdjson", "simdjson", simdjson::get_active_implementation()->name(), parse_simdjson},
+            {"yyjson", "yyjson", "default", parse_yyjson},
+            {"ulp-scalar", "ulp-json", "scalar", parse_ulp<false>},
+            {"ulp-avx2", "ulp-json", ulp_benchmark_has_avx2() ? "avx2" : "scalar-fallback", parse_ulp<true>},
         }};
         const auto first = std::find_if(adapters.begin(), adapters.end(), [&](const Adapter &adapter) {
-            return adapter.name == first_parser;
+            return adapter.id == first_parser;
         });
+        if (first == adapters.end()) {
+            throw std::runtime_error("unknown first parser");
+        }
         std::rotate(adapters.begin(), first, adapters.end());
         for (const auto &adapter : adapters) {
             report(adapter.name, adapter.implementation, input.size(),
