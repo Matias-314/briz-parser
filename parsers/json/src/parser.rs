@@ -204,7 +204,11 @@ impl<S: StringScanner> Lexical for S {
     fn digit_pairs(&self, input: &mut Input<'_>, limit: usize) -> usize {
         let span = input.take_prefix(|bytes| {
             let len = bytes.len().min(limit.saturating_mul(2));
-            StringScanner::digit_pairs(*self, &bytes[..len])
+            if bytes.get(1) == Some(&b',') {
+                StringScanner::digit_pairs(*self, &bytes[..len])
+            } else {
+                0
+            }
         });
         (span.end - span.start) / 2
     }
@@ -257,12 +261,14 @@ impl<S: Lexical, O: Output> Parser<'_, '_, S, O> {
     fn element(&mut self) -> Result<(), Error> {
         let frame = self.frames.last_mut().unwrap();
         let limit = self.output.skip_elements(&frame.output);
-        if limit != 0 {
+        if limit != 0 && matches!(self.input.peek(), Some(b'0'..=b'9')) {
             // Each skipped pair supplies a valid value and a separator.
             // The state machine still requires a value after the last comma.
             let count = self.scanner.digit_pairs(&mut self.input, limit);
-            self.output.skipped_elements(&mut frame.output, count);
-            self.whitespace();
+            if count != 0 {
+                self.output.skipped_elements(&mut frame.output, count);
+                self.whitespace();
+            }
         }
         let frame = self.frames.last_mut().unwrap();
         self.output.element(&mut frame.output);
