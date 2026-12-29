@@ -29,6 +29,7 @@ jobs:
           git -c core.autocrlf=false clone --quiet https://github.com/nst/JSONTestSuite.git build/json-test-suite
           git -C build/json-test-suite checkout --quiet --detach 1ef36fa01286573e846ac449e8683f8833c5b26a
       - name: Compare backend results and diagnostics
+        shell: bash
         run: |
           cargo test --locked --workspace
           cargo test --locked -p ulp-json --test conformance json_test_suite -- --ignored --nocapture
