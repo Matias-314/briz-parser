@@ -1,0 +1,60 @@
+# Diseño del núcleo ULP
+
+## Requisitos
+
+ULP debe admitir motores que se compilen y distribuyan por separado. Los primeros objetivos son Windows y Linux x86-64, validación conforme al formato, entradas prestadas cuando su vida útil lo permita y rendimiento medible contra implementaciones de referencia.
+
+```mermaid
+flowchart LR
+    A[Bytes prestados o lector] --> B[Entrada y buffers]
+    B --> C[Motor especializado]
+    D[Escaneo escalar y despacho SIMD] --> C
+    E[Memoria temporal reutilizable] --> C
+    F[Spans, límites y diagnósticos] --> C
+    C --> G[Tape o acceso selectivo JSON]
+    C --> H[Eventos o registros]
+    C --> I[DOM o AST específico del formato]
+```
+
+| Componente | Contrato inicial |
+| --- | --- |
+| Entrada | Recibe `&[u8]` y expone posiciones absolutas en bytes. Los motores deciden cómo validar o transcodificar la entrada. |
+| Streaming | El adaptador alimenta bloques y distingue avance, falta de datos, fin y error. El estado gramatical y la definición de registro pertenecen al motor. La entrega pull limita los datos pendientes. |
+| Memoria | La entrada prestada vive al menos tanto como el resultado que la referencia. La sesión posee los buffers temporales. El parser requiere un préstamo exclusivo de la sesión si un resultado referencia su almacenamiento. |
+| Escaneo | Las primitivas compartidas buscan clases de bytes. El motor controla qué significa un candidato estructural según su gramática y el estado al final del bloque anterior. |
+| SIMD | La implementación escalar define el resultado de referencia. La selección por CPU se hace fuera del bucle caliente. La variante vectorizada procesa únicamente bloques completos y delega la cola a la ruta escalar. |
+| Diagnósticos | Un código, un intervalo de bytes semiabierto y, si corresponde, contexto del formato. Línea y columna se calculan cuando se solicitan. Los fallos por límites de recursos tienen códigos propios. |
+
+### ADR 0001 · Núcleo compartido con motores especializados
+
+**Estado** · Propuesta inicial.
+
+Los crates de cada formato dependen del núcleo compartido y conservan su propia gramática y salida. El núcleo incorpora primitivas cuando un motor las necesita y sus contratos resultan reutilizables. La alternativa de un AST universal simplificaría algunas firmas a costa de perder propiedades de cada formato, como los estados de inserción de HTML o los registros prestados de CSV. Mantener toda la infraestructura en cada motor aceleraría la primera implementación a costa de duplicar buffers, diagnósticos y validación de los backends.
+
+### ADR 0002 · JSON escalar como referencia de corrección
+
+**Estado** · Propuesta inicial.
+
+La primera versión funcional validará un documento completo con un parser escalar Rust. Una pila acotada controla el anidamiento. El resultado compacto conserva rangos a cadenas y números en la entrada original, con enlaces a los límites de los contenedores para recorrer subárboles. La decodificación de cadenas con escapes y la conversión numérica se harán bajo demanda. El parser igualmente comprueba la sintaxis de ambos durante la validación. Las cadenas sin escapes se podrán prestar directamente y los números grandes conservarán su representación textual aun cuando la conversión a un tipo concreto falle.
+
+La política inicial conserva las claves duplicadas en orden de entrada. Las consultas JSON Pointer devolverán un error de ambigüedad si coinciden varias claves en el objeto consultado. El BOM inicial podrá aceptarse explícitamente, los sustitutos Unicode aislados se rechazan para garantizar resultados representables en UTF-8 y los límites configurables de tamaño y profundidad devuelven errores propios. Estas decisiones deben figurar en las pruebas de interoperabilidad. [RFC 8259](https://www.rfc-editor.org/rfc/rfc8259.html), [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901.html)
+
+Un DOM de objetos independientes simplificaría algunas operaciones a costa de más asignaciones. El índice estructural SIMD puede acelerar la clasificación a costa de otra pasada y almacenamiento para los offsets. Ambos costes se medirán antes de incorporar esa variante al camino normal. Se probarán específicamente la paridad de offsets entre backends, el cierre de cadenas y los escapes que cruzan límites de bloque.
+
+### ADR 0003 · Límites y alcance de las salidas prestadas
+
+**Estado** · Propuesta inicial.
+
+El parsing de un slice completo presta rangos con la vida útil de la entrada. En streaming un evento puede prestar datos hasta el próximo avance y un consumidor puede copiarlo si necesita retenerlo. Un valor que cruza bloques requiere almacenamiento temporal sujeto a los límites de recursos. Una API que retuviera automáticamente todos los bloques permitiría prestar durante más tiempo y comprometería el consumo acotado. Las arenas por sesión y la reutilización de capacidad se evaluarán con contadores de asignación y pruebas con secuencias de tamaños variables.
+
+## Fases y criterios de salida
+
+| Fase | Criterio |
+| --- | --- |
+| Investigación | Una línea base reproducible sobre las mismas entradas, un estudio de las referencias y los contratos de este documento. |
+| Núcleo y JSON escalar | Validación completa, rangos de entrada, acceso básico, errores localizados y corpus de conformidad separado del corpus de rendimiento. |
+| JSON optimizado | AVX2 con fallback, equivalencia escalar/SIMD por pruebas diferenciales, fuzzing y resultados comparables en Windows y Linux. Medir luego el acceso selectivo y NDJSON como operaciones independientes. |
+| Más formatos | CSV/TSV y TOML, luego XML y YAML. HTML podrá adelantarse para el navegador, seguido de CSS, JavaScript/TypeScript, Markdown, HTTP/URL y HLS/DASH. CBOR, MessagePack y Protobuf quedan como líneas de investigación. |
+| Optimización global | Revisar costes de asignación, caché, retención y escalado. Evaluar NEON, AVX-512 y los prototipos Rattle con mejoras reproducibles. |
+
+FFmpeg podrá consumir componentes del framework en una integración posterior. Sus demultiplexores y códecs pertenecen a su propio proyecto.
