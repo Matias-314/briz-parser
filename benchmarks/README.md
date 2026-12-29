@@ -2,7 +2,7 @@
 
 ## Qué mide
 
-Cada operación valida un documento completo, construye una representación navegable y la libera. Briz construye una cinta con offsets y difiere las conversiones. El benchmark solicita explícitamente escalar y AVX2. Si AVX2 no está disponible, el CSV identifica esa solicitud con `scalar-fallback`. simdjson crea un parser por operación y yyjson usa `YYJSON_READ_NOFLAG`. La lectura del archivo, la preparación del buffer con padding y la comprobación de los adaptadores ocurren fuera de la medición. Todos los casos reciben los mismos bytes.
+Cada operación valida un documento completo, construye una representación navegable y la libera. Briz construye una cinta con offsets y difiere las conversiones. El benchmark mide las rutas directas (`scalar`, `avx2`) e indexadas (`index-scalar`, `index-avx2`). La construcción del índice y su liberación forman parte de la medición. Cuando AVX2 no está disponible, el CSV usa `scalar-fallback` o `index-scalar-fallback`. simdjson crea un parser por operación y yyjson usa `YYJSON_READ_NOFLAG`. La lectura del archivo, la preparación del buffer con padding y la comprobación de los adaptadores ocurren fuera de la medición. Todos los casos reciben los mismos bytes.
 
 El ejecutable nativo calienta y calibra cada caso hasta alcanzar la duración objetivo del lote. Por defecto mide 15 lotes y rota qué parser se ejecuta primero entre datasets. El tiempo por documento se calcula dividiendo la duración de cada lote por su número de documentos. El CSV informa la mediana y el p95 por rango de esos promedios, además de MiB/s derivados de la mediana.
 
@@ -80,6 +80,32 @@ Runner Ubuntu 24.04 x86-64 de GitHub Actions, 2 CPU lógicas, Rust 1.86.0 y Zig 
 | `twitter.json` | 757,36 | 1 028,23 | 1,36× | 2 993,48 | 2 413,29 |
 | `long-strings.json` | 1 008,23 | 3 467,93 | 3,44× | 5 408,16 | 2 475,76 |
 
+## Índice estructural frente al parser directo
+
+Caudal en MiB/s. Cada comparación incluye la construcción del índice y la validación completa en una sola operación. Los cinco archivos coincidieron por tamaño y SHA-256 entre plataformas. Rust 1.86.0, Zig 0.15.2, 15 lotes y calibración de 40 ms.
+
+**Windows 11 x86-64, Intel Core i5-1235U.** Resultados de la segunda ejecución local. En ambas ejecuciones el índice AVX2 quedó por debajo del modo directo AVX2 en los cinco archivos.
+
+| Dataset | Directo escalar | Directo AVX2 | Índice escalar | Índice AVX2 | Índice AVX2 / directo AVX2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 registro | 199,80 | 210,50 | 102,32 | 124,56 | 0,59× |
+| 1 000 registros | 379,73 | 475,81 | 185,32 | 369,28 | 0,78× |
+| 25 000 registros | 270,53 | 270,27 | 149,84 | 196,93 | 0,73× |
+| `twitter.json` | 556,84 | 586,73 | 169,69 | 384,57 | 0,66× |
+| `long-strings.json` | 452,21 | 1 515,00 | 397,94 | 1 086,86 | 0,72× |
+
+**Ubuntu 24.04 x86-64, runner de GitHub Actions.** [Ejecución y resultados completos](https://github.com/matiasbalmoriz-commits/briz-parser/actions/runs/52547205540)
+
+| Dataset | Directo escalar | Directo AVX2 | Índice escalar | Índice AVX2 | Índice AVX2 / directo AVX2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 registro | 547,38 | 552,08 | 311,49 | 368,59 | 0,67× |
+| 1 000 registros | 873,12 | 813,07 | 539,40 | 757,96 | 0,93× |
+| 25 000 registros | 916,38 | 854,35 | 533,85 | 787,88 | 0,92× |
+| `twitter.json` | 1 483,50 | 1 797,58 | 604,57 | 1 388,68 | 0,77× |
+| `long-strings.json` | 2 183,58 | 6 879,60 | 1 161,66 | 4 028,85 | 0,59× |
+
+AVX2 aceleró el modo indexado frente a su variante escalar en los cinco archivos de la comparativa de cada plataforma. El modo directo AVX2 siguió ganando al indexado AVX2 en la misma operación, así que `ParseMode::Indexed` es optativo. La CI ejecutó la paridad en Windows y Linux y repitió el corpus en Linux con QEMU Nehalem para exigir el fallback sin AVX2.
+
 ## Conformidad de Briz
 
 Desde la raíz, con Git y Rust instalados:
@@ -90,4 +116,4 @@ git -C build/json-test-suite checkout --detach 1ef36fa01286573e846ac449e8683f883
 cargo test -p ulp-json --test conformance json_test_suite -- --ignored --nocapture
 ```
 
-Las dos rutas comparan los valores, intervalos y diagnósticos de los 318 archivos. Briz acepta los 95 casos válidos, rechaza los 188 inválidos y coincide en los 35 dependientes de la implementación (10 aceptados, 25 rechazados). [JSONTestSuite](https://github.com/nst/JSONTestSuite/tree/1ef36fa01286573e846ac449e8683f8833c5b26a)
+Las cuatro rutas comparan los valores, intervalos y diagnósticos de los 318 archivos. Briz acepta los 95 casos válidos, rechaza los 188 inválidos y coincide en los 35 dependientes de la implementación (10 aceptados, 25 rechazados). [JSONTestSuite](https://github.com/nst/JSONTestSuite/tree/1ef36fa01286573e846ac449e8683f8833c5b26a)

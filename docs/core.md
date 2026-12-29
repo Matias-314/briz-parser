@@ -71,6 +71,14 @@ La cinta guarda el tipo, los offsets de inicio y fin y el índice de la siguient
 
 `Session` resuelve una implementación al crearse. En x86-64, Rust comprueba que AVX2 se puede ejecutar antes de construir el escáner SIMD. El parser selecciona la implementación resuelta al comenzar el documento y la usa para localizar comillas, barras inversas y controles sin escapar. Cada bloque completo de 32 bytes produce una máscara, cuyo primer bit indica dónde debe retomar el parser. La cola parcial se escanea de forma escalar y las lecturas SIMD nunca salen del slice.
 
-La gramática, los escapes, UTF-8, el tape y los diagnósticos se mantienen en código compartido. El índice estructural del documento y el procesamiento incremental quedan para fases posteriores.
+La gramática, los escapes, UTF-8, la cinta y los diagnósticos se mantienen en código compartido.
 
 Las pruebas diferenciales comparan los valores, offsets y diagnósticos a ambos lados de los límites de bloque y sobre el corpus de conformidad. La CI exige detección AVX2 en Windows y Linux y vuelve a ejecutar las pruebas locales en Linux con una CPU Nehalem emulada para verificar el fallback.
+
+## Índice estructural
+
+`ParseMode::Indexed` construye una secuencia ordenada de offsets de 32 bits después de comprobar el límite de entrada y UTF-8. Registra delimitadores y comienzos de tokens fuera de cadenas, comillas de apertura y cierre, barras inversas y controles dentro de cadenas. El índice incluye candidatos de entradas malformadas para que el parser pueda emitir el mismo diagnóstico que en modo directo.
+
+AVX2 clasifica bloques completos de 32 bytes. Un XOR de prefijos propaga el estado de cadena y una pasada por los eventos de comilla y barra resuelve los escapes. Entre bloques se conserva el estado de cadena, escape y token. La cola y el backend escalar usan la misma transición byte a byte; los offsets del vector se comprueban de forma diferencial contra ella.
+
+Durante la validación, el cursor indexado avanza hasta el siguiente candidato al recorrer tramos de cadenas y espacios. Comprueba el byte actual antes de saltar espacios, ya que una palabra malformada puede interrumpirse en mitad de un token. Los números, literales, escapes y contenedores usan la misma máquina de estados que el modo directo. En una sesión indexada, la capacidad del vector se conserva hasta el siguiente documento. El coste adicional es de cuatro bytes por candidato más la capacidad reservada del vector.

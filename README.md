@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Valida el documento completo.** Comprueba UTF-8, gramática, escapes y anidamiento. Los errores tienen un intervalo de bytes y pueden resolverse a línea y columna.
 - **Presta cadenas sin escapes.** Una cinta de entradas con offsets de 32 bits apunta al texto original y permite saltar subárboles. Las cadenas con escapes se decodifican cuando se consultan.
 - **Escanea cadenas con AVX2 cuando está disponible.** Briz detecta la capacidad del procesador al crear la sesión y usa el escáner escalar en los demás equipos. `Session::with_backend` permite elegir la ruta para comparar y depurar.
+- **Ofrece un índice estructural opcional.** `parse_with_mode` y `Session::with_mode` admiten `ParseMode::Indexed`. La sesión puede reutilizar el almacenamiento del índice entre documentos.
 - **Conserva el texto de los números.** Puedes leer el lexema exacto de cualquier número válido o pedir una conversión a entero o flotante finito.
 - **Mantiene las claves duplicadas en orden.** `get` devuelve la primera y JSON Pointer informa de ambigüedad al referenciar una clave duplicada.
 - **Reutiliza memoria.** Usa `Session` para conservar la capacidad de la cinta y de la pila entre documentos. Puedes ajustar los límites de entrada y profundidad con `Options`.
@@ -44,10 +45,10 @@ cargo test --workspace --locked
 python benchmarks/run.py
 ```
 
-Las rutas escalar y AVX2 coinciden en los 318 archivos de JSONTestSuite en Windows y Linux. En Windows x86-64, AVX2 alcanzó hasta **1,48 veces** el caudal escalar en los documentos existentes y **2,81 veces** en el caso adicional de cadenas largas. [Metodología, resultados y requisitos](benchmarks/README.md)
+La comparativa ejecuta las cuatro combinaciones de modo y backend sobre el mismo corpus. El modo directo sigue siendo el predeterminado y la tabla de resultados muestra cuándo compensa construir el índice. [Metodología, resultados y requisitos](benchmarks/README.md)
 
 ## Cómo está construido
 
-`ulp-core` aporta el cursor de bytes, los intervalos, las posiciones y los límites. `ulp-json` contiene la gramática, el escáner de cadenas y la cinta de valores. La implementación actual procesa documentos completos desde memoria. [Diseño de ULP](docs/core.md) · [Arquitecturas de referencia](docs/research.md)
+`ulp-core` aporta el cursor de bytes, los intervalos, las posiciones y los límites. `ulp-json` contiene la gramática, el escáner, el índice estructural y la cinta de valores. La implementación actual procesa documentos completos desde memoria. [Diseño de ULP](docs/core.md) · [Arquitecturas de referencia](docs/research.md)
 
 [Licencia MIT](LICENSE)
