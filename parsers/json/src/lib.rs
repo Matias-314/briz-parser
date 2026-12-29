@@ -1,0 +1,126 @@
+//! Validating scalar JSON parser with a compact tape and borrowed source spans.
+#![forbid(unsafe_code)]
+
+mod parser;
+mod strings;
+mod value;
+
+use std::{borrow::Cow, fmt};
+use ulp_core::{Limits, Location, Span};
+
+pub use value::{Kind, PointerError, Value};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub limits: Limits,
+    /// Accept one UTF-8 BOM at byte zero. Spans still include its offset.
+    pub allow_bom: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    SizeLimit,
+    DepthLimit,
+    Utf8,
+    Bom,
+    UnexpectedEof,
+    UnexpectedToken,
+    TrailingContent,
+    Number,
+    Escape,
+    UnicodeEscape,
+    ControlCharacter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error {
+    kind: ErrorKind,
+    span: Span,
+}
+
+impl Error {
+    pub fn kind(self) -> ErrorKind {
+        self.kind
+    }
+
+    pub fn span(self) -> Span {
+        self.span
+    }
+
+    /// Resolve a one-based location against the original input.
+    pub fn location(self, source: &[u8]) -> Option<Location> {
+        Location::at(source, self.span.start)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self.kind {
+            ErrorKind::SizeLimit => "input size limit exceeded",
+            ErrorKind::DepthLimit => "nesting depth limit exceeded",
+            ErrorKind::Utf8 => "invalid UTF-8",
+            ErrorKind::Bom => "unexpected UTF-8 BOM",
+            ErrorKind::UnexpectedEof => "unexpected end of input",
+            ErrorKind::UnexpectedToken => "unexpected JSON token",
+            ErrorKind::TrailingContent => "content after the root value",
+            ErrorKind::Number => "invalid JSON number",
+            ErrorKind::Escape => "invalid string escape",
+            ErrorKind::UnicodeEscape => "invalid Unicode escape",
+            ErrorKind::ControlCharacter => "unescaped control character",
+        };
+        write!(
+            f,
+            "{message} at bytes {}..{}",
+            self.span.start, self.span.end
+        )
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[derive(Debug)]
+pub struct Document<'input, 'storage> {
+    source: &'input str,
+    tape: Cow<'storage, [value::Entry]>,
+}
+
+impl<'input> Document<'input, '_> {
+    pub fn root(&self) -> Value<'input, '_> {
+        Value::new(self.source, &self.tape, 0)
+    }
+}
+
+/// Reuses the tape and parser stack allocations across documents.
+#[derive(Default)]
+pub struct Session {
+    tape: Vec<value::Entry>,
+    frames: Vec<parser::Frame>,
+}
+
+impl Session {
+    /// The result borrows the session until its last use.
+    pub fn parse<'input, 'storage>(
+        &'storage mut self,
+        bytes: &'input [u8],
+        options: Options,
+    ) -> Result<Document<'input, 'storage>, Error> {
+        let source = parser::parse_into(bytes, options, self)?;
+        Ok(Document {
+            source,
+            tape: Cow::Borrowed(&self.tape),
+        })
+    }
+}
+
+pub fn parse(bytes: &[u8]) -> Result<Document<'_, 'static>, Error> {
+    parse_with_options(bytes, Options::default())
+}
+
+pub fn parse_with_options(bytes: &[u8], options: Options) -> Result<Document<'_, 'static>, Error> {
+    let mut session = Session::default();
+    let source = parser::parse_into(bytes, options, &mut session)?;
+    Ok(Document {
+        source,
+        tape: Cow::Owned(session.tape),
+    })
+}
