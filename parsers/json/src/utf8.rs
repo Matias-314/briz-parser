@@ -12,7 +12,10 @@ pub(crate) fn validate(bytes: &[u8], scanner: Scanner) -> Result<&str, Span> {
     #[cfg(target_arch = "x86_64")]
     let prefix = if bytes.len() >= 128 && matches!(scanner, Scanner::Avx2(_)) {
         // SAFETY: The scanner variant can only be constructed on an AVX2 host.
-        unsafe { validated_prefix(bytes) }
+        unsafe {
+            let simple = ascii_two_byte_prefix(bytes);
+            simple + validated_prefix(&bytes[simple..])
+        }
     } else {
         0
     };
@@ -34,6 +37,40 @@ pub(crate) fn validate(bytes: &[u8], scanner: Scanner) -> Result<&str, Span> {
     // SAFETY: The SIMD pass returns a complete UTF-8 prefix, and Rust just
     // validated everything from that character boundary to the end.
     Ok(unsafe { std::str::from_utf8_unchecked(bytes) })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn ascii_two_byte_prefix(bytes: &[u8]) -> usize {
+    let mut end = 0;
+    let mut pending = 0;
+    // SAFETY: The caller checked AVX2. Unaligned reads are limited to full blocks.
+    unsafe {
+        let c1 = _mm256_set1_epi8(0xc1u8 as i8);
+        let e0 = _mm256_set1_epi8(0xe0u8 as i8);
+        let high_two = _mm256_set1_epi8(0xc0u8 as i8);
+        let continuation_tag = _mm256_set1_epi8(0x80u8 as i8);
+        for chunk in bytes.chunks_exact(32) {
+            let block = _mm256_loadu_si256(chunk.as_ptr().cast::<__m256i>());
+            let high = _mm256_movemask_epi8(block) as u32;
+            if high != 0 || pending != 0 {
+                let continuation = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+                    _mm256_and_si256(block, high_two),
+                    continuation_tag,
+                )) as u32;
+                let leaders = _mm256_movemask_epi8(_mm256_and_si256(
+                    _mm256_cmpgt_epi8(block, c1),
+                    _mm256_cmpgt_epi8(e0, block),
+                )) as u32;
+                if high != (leaders | continuation) || continuation != ((leaders << 1) | pending) {
+                    break;
+                }
+                pending = leaders >> 31;
+            }
+            end += 32;
+        }
+    }
+    end - pending as usize
 }
 
 #[cfg(target_arch = "x86_64")]
