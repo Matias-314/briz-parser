@@ -88,6 +88,7 @@ impl<'a> Input<'a> {
         false
     }
 
+    #[inline]
     pub fn consume_prefix(&mut self, prefix: &[u8]) -> bool {
         let Some(tail) = self.remaining.strip_prefix(prefix) else {
             return false;

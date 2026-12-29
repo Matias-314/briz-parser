@@ -3,7 +3,7 @@ use ulp_core::{Input, Span};
 use crate::index::{is_whitespace, IndexCursor};
 use crate::scan::{Scanner, StringScanner};
 use crate::strings::read_escape;
-use crate::value::{Entry, Tag};
+use crate::value::Entry;
 use crate::{Error, ErrorKind, Options, ParseMode, Session};
 
 #[derive(Clone, Copy)]
@@ -95,6 +95,7 @@ fn parse_document<S: Lexical>(
             span: Span::new(0, 3),
         });
     }
+    parser.whitespace();
     parser.value()?;
     while let Some(frame) = parser.frames.last() {
         let state = frame.state;
@@ -109,6 +110,7 @@ fn parse_document<S: Lexical>(
             State::ArrayNext => {
                 if !parser.close(b']') {
                     parser.expect(b',')?;
+                    parser.whitespace();
                     parser.value()?;
                 }
             }
@@ -121,6 +123,7 @@ fn parse_document<S: Lexical>(
             State::ObjectNext => {
                 if !parser.close(b'}') {
                     parser.expect(b',')?;
+                    parser.whitespace();
                     parser.member()?;
                 }
             }
@@ -192,25 +195,24 @@ impl<S: Lexical> Parser<'_, '_, S> {
         }
     }
 
-    fn push(&mut self, tag: Tag, start: usize) -> usize {
+    fn push(&mut self, start: usize, link: u32) -> usize {
         let index = self.tape.len();
         // Each tape entry owns at least one unique input byte.
         self.tape.push(Entry {
-            tag,
             start: start as u32,
             end: self.input.position() as u32,
-            next: (index + 1) as u32,
+            link,
         });
         index
     }
 
-    fn open(&mut self, tag: Tag, state: State) -> Result<(), Error> {
+    fn open(&mut self, state: State) -> Result<(), Error> {
         if self.frames.len() >= self.max_depth {
             return Err(self.at(ErrorKind::DepthLimit));
         }
         let start = self.input.position();
         self.input.advance();
-        let index = self.push(tag, start);
+        let index = self.push(start, 0);
         self.frames.push(Frame { index, state });
         Ok(())
     }
@@ -223,62 +225,61 @@ impl<S: Lexical> Parser<'_, '_, S> {
         let next = self.tape.len() as u32;
         let entry = &mut self.tape[frame.index];
         entry.end = self.input.position() as u32;
-        entry.next = next;
+        entry.link = next;
         true
     }
 
     fn value(&mut self) -> Result<(), Error> {
-        self.whitespace();
         let start = self.input.position();
-        let tag = match self.input.peek() {
-            Some(b'[') => return self.open(Tag::Array, State::ArrayFirst),
-            Some(b'{') => return self.open(Tag::Object, State::ObjectFirst),
+        match self.input.peek() {
+            Some(b'[') => return self.open(State::ArrayFirst),
+            Some(b'{') => return self.open(State::ObjectFirst),
             Some(b'"') => return self.string(),
-            Some(b'-' | b'0'..=b'9') => {
-                self.number()?;
-                Tag::Number
-            }
-            Some(b'n') => self.literal(b"null", Tag::Null)?,
-            Some(b'f') => self.literal(b"false", Tag::False)?,
-            Some(b't') => self.literal(b"true", Tag::True)?,
+            Some(b'-' | b'0'..=b'9') => self.number()?,
+            Some(b'n') => self.literal(b"null")?,
+            Some(b'f') => self.literal(b"false")?,
+            Some(b't') => self.literal(b"true")?,
             _ => return Err(self.unexpected()),
-        };
-        self.push(tag, start);
+        }
+        self.push(start, 0);
         Ok(())
     }
 
-    fn literal(&mut self, expected: &[u8], tag: Tag) -> Result<Tag, Error> {
+    fn literal(&mut self, expected: &[u8]) -> Result<(), Error> {
+        if self.input.consume_prefix(expected) {
+            return Ok(());
+        }
         // Report the first mismatching byte, including EOF.
         for &byte in expected {
             self.expect(byte)?;
         }
-        Ok(tag)
+        Ok(())
     }
 
     fn member(&mut self) -> Result<(), Error> {
-        self.whitespace();
         self.string()?;
         self.whitespace();
         self.expect(b':')?;
+        self.whitespace();
         self.value()
     }
 
     fn string(&mut self) -> Result<(), Error> {
         let start = self.input.position();
         self.expect(b'"')?;
-        let mut tag = Tag::String;
+        let mut escaped = false;
         loop {
             self.scanner.string_run(&mut self.input);
             match self.input.peek() {
                 Some(b'"') => {
                     self.input.advance();
-                    self.push(tag, start);
+                    self.push(start, u32::from(escaped));
                     return Ok(());
                 }
                 Some(b'\\') => {
                     self.input.advance();
                     read_escape(&mut self.input)?;
-                    tag = Tag::EscapedString;
+                    escaped = true;
                 }
                 Some(_) => return Err(self.at(ErrorKind::ControlCharacter)),
                 None => return Err(self.at(ErrorKind::UnexpectedEof)),

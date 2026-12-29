@@ -249,6 +249,45 @@ fn rejects_malformed_documents_and_tokens() {
 }
 
 #[test]
+fn literal_error_points_at_the_first_mismatching_byte() {
+    for (input, kind, span) in [
+        (
+            &b"[true, falSe]"[..],
+            ErrorKind::UnexpectedToken,
+            Span::new(10, 11),
+        ),
+        (
+            &b" {\"x\":  nul"[..],
+            ErrorKind::UnexpectedEof,
+            Span::new(11, 11),
+        ),
+    ] {
+        for mode in [ParseMode::Direct, ParseMode::Indexed] {
+            let mut session = Session::with_mode(ScanBackend::Auto, mode);
+            let error = session.parse(input, Options::default()).unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(error.span(), span);
+        }
+    }
+}
+
+#[test]
+fn key_matching_handles_escaped_segments_and_duplicate_unicode() {
+    let json = r#"{"\u0061\uD83D\uDE80\/\n":5,"a🚀/\n":6,"\u0000":7}"#;
+    let doc = parse(json.as_bytes()).unwrap();
+    let root = doc.root();
+    assert_eq!(root.get("a🚀/\n").unwrap().as_i64(), Some(5));
+    assert_eq!(root.get("\0").unwrap().as_i64(), Some(7));
+    assert!(root.get("a🚀/").is_none());
+    assert!(root.get("a🚀/\nx").is_none());
+    assert!(root.get("a🐈/\n").is_none());
+    assert!(matches!(
+        root.pointer("/a🚀~1\n"),
+        Err(PointerError::AmbiguousKey)
+    ));
+}
+
+#[test]
 fn enforces_limits_and_keeps_bom_offsets() {
     let opts = Options {
         limits: Limits {

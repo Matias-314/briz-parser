@@ -85,3 +85,21 @@ pub(crate) fn decode(content: &str) -> String {
         decoded.push(read_escape(&mut input).expect("validated JSON string"));
     }
 }
+
+pub(crate) fn decoded_eq(content: &str, mut expected: &str) -> bool {
+    let mut input = Input::new(content.as_bytes());
+    loop {
+        let chunk = input.take_while(|byte| byte != b'\\');
+        let Some(rest) = expected.strip_prefix(&content[chunk.start..chunk.end]) else {
+            return false;
+        };
+        if !input.consume(b'\\') {
+            return rest.is_empty();
+        }
+        let escaped = read_escape(&mut input).expect("validated JSON string");
+        let Some(rest) = rest.strip_prefix(escaped) else {
+            return false;
+        };
+        expected = rest;
+    }
+}

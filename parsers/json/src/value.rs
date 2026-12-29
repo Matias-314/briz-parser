@@ -2,7 +2,7 @@ use std::{borrow::Cow, fmt};
 
 use ulp_core::Span;
 
-use crate::strings::decode;
+use crate::strings::{decode, decoded_eq};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -31,25 +31,12 @@ impl fmt::Display for PointerError {
 
 impl std::error::Error for PointerError {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Tag {
-    Null,
-    False,
-    True,
-    Number,
-    String,
-    EscapedString,
-    Array,
-    Object,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Entry {
     pub start: u32,
     pub end: u32,
-    /// Index of the first entry after this subtree.
-    pub next: u32,
-    pub tag: Tag,
+    /// Subtree end for containers, escape flag for strings, zero for other leaves.
+    pub link: u32,
 }
 
 /// A lazy view of a validated value.
@@ -73,14 +60,24 @@ impl<'input, 'tape> Value<'input, 'tape> {
         self.tape[self.index]
     }
 
+    fn first_byte(self) -> u8 {
+        self.source.as_bytes()[self.entry().start as usize]
+    }
+
+    fn next_index(self) -> usize {
+        // Leaf flags are at most 1; container links are their absolute subtree ends.
+        (self.index + 1).max(self.entry().link as usize)
+    }
+
     pub fn kind(self) -> Kind {
-        match self.entry().tag {
-            Tag::Null => Kind::Null,
-            Tag::False | Tag::True => Kind::Bool,
-            Tag::Number => Kind::Number,
-            Tag::String | Tag::EscapedString => Kind::String,
-            Tag::Array => Kind::Array,
-            Tag::Object => Kind::Object,
+        match self.first_byte() {
+            b'n' => Kind::Null,
+            b'f' | b't' => Kind::Bool,
+            b'-' | b'0'..=b'9' => Kind::Number,
+            b'"' => Kind::String,
+            b'[' => Kind::Array,
+            b'{' => Kind::Object,
+            _ => unreachable!("validated JSON value"),
         }
     }
 
@@ -96,26 +93,42 @@ impl<'input, 'tape> Value<'input, 'tape> {
     }
 
     pub fn as_bool(self) -> Option<bool> {
-        match self.entry().tag {
-            Tag::False => Some(false),
-            Tag::True => Some(true),
+        match self.first_byte() {
+            b'f' => Some(false),
+            b't' => Some(true),
             _ => None,
         }
     }
 
     /// Borrows the string contents when they contain no escapes.
     pub fn as_str(self) -> Option<Cow<'input, str>> {
-        let tag = self.entry().tag;
-        if !matches!(tag, Tag::String | Tag::EscapedString) {
+        if self.first_byte() != b'"' {
             return None;
         }
+        Some(self.decoded_string())
+    }
+
+    fn string_content(self) -> &'input str {
         let raw = self.raw();
-        let content = &raw[1..raw.len() - 1];
-        Some(if tag == Tag::String {
+        &raw[1..raw.len() - 1]
+    }
+
+    fn decoded_string(self) -> Cow<'input, str> {
+        let content = self.string_content();
+        if self.entry().link == 0 {
             Cow::Borrowed(content)
         } else {
             Cow::Owned(decode(content))
-        })
+        }
+    }
+
+    fn key_matches(self, name: &str) -> bool {
+        let content = self.string_content();
+        if self.entry().link == 0 {
+            content == name
+        } else {
+            decoded_eq(content, name)
+        }
     }
 
     /// Converts an integer lexeme if it fits the target type exactly.
@@ -150,41 +163,46 @@ impl<'input, 'tape> Value<'input, 'tape> {
             return None;
         }
         let mut index = self.index + 1;
-        let end = self.entry().next as usize;
+        let end = self.next_index();
         Some(std::iter::from_fn(move || {
             if index == end {
                 return None;
             }
             let value = Self::new(self.source, self.tape, index);
-            index = value.entry().next as usize;
+            index = value.next_index();
             Some(value)
+        }))
+    }
+
+    fn member_values(self) -> Option<impl Iterator<Item = (Self, Self)>> {
+        if self.kind() != Kind::Object {
+            return None;
+        }
+        let mut index = self.index + 1;
+        let end = self.next_index();
+        Some(std::iter::from_fn(move || {
+            if index == end {
+                return None;
+            }
+            let key = Self::new(self.source, self.tape, index);
+            let value = Self::new(self.source, self.tape, index + 1);
+            index = value.next_index();
+            Some((key, value))
         }))
     }
 
     /// Visits all members in source order, including duplicates.
     pub fn members(self) -> Option<impl Iterator<Item = (Cow<'input, str>, Self)>> {
-        if self.kind() != Kind::Object {
-            return None;
-        }
-        let mut index = self.index + 1;
-        let end = self.entry().next as usize;
-        Some(std::iter::from_fn(move || {
-            if index == end {
-                return None;
-            }
-            let key = Self::new(self.source, self.tape, index)
-                .as_str()
-                .expect("validated object key");
-            let value = Self::new(self.source, self.tape, index + 1);
-            index = value.entry().next as usize;
-            Some((key, value))
-        }))
+        Some(
+            self.member_values()?
+                .map(|(key, value)| (key.decoded_string(), value)),
+        )
     }
 
     /// Returns the first member matching a decoded key.
     pub fn get(self, name: &str) -> Option<Self> {
-        self.members()?
-            .find(|(key, _)| key == name)
+        self.member_values()?
+            .find(|(key, _)| key.key_matches(name))
             .map(|(_, value)| value)
     }
 
@@ -214,7 +232,10 @@ impl<'input, 'tape> Value<'input, 'tape> {
             };
             let next = match current.kind() {
                 Kind::Object => {
-                    let mut matches = current.members().unwrap().filter(|(key, _)| key == &token);
+                    let mut matches = current
+                        .member_values()
+                        .unwrap()
+                        .filter(|(key, _)| key.key_matches(&token));
                     let first = matches.next().map(|(_, value)| value);
                     if matches.next().is_some() {
                         return Err(PointerError::AmbiguousKey);
@@ -243,4 +264,16 @@ fn array_index(token: &str) -> Option<usize> {
         return None;
     }
     token.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::size_of;
+
+    use super::Entry;
+
+    #[test]
+    fn tape_uses_three_words_per_value() {
+        assert_eq!(size_of::<Entry>(), 3 * size_of::<u32>());
+    }
 }
