@@ -93,6 +93,11 @@ def datasets(simdjson):
     data = json.dumps([text] * 256, separators=(",", ":"), ensure_ascii=False)
     (ROOT / path).write_bytes(data.encode("utf-8"))
     yield path
+    path = directory / "latin-text.json"
+    text = "crème brûlée, corazón, café, piñata, Göteborg, São Paulo, île, déjà vu. "
+    data = json.dumps([text * 128] * 256, ensure_ascii=False)
+    (ROOT / path).write_bytes(data.encode("utf-8"))
+    yield path
 
 
 def main():

@@ -63,9 +63,9 @@ FFmpeg podrá consumir componentes del framework en una integración posterior. 
 
 El workspace contiene `ulp-core`, con `Input`, `Span`, `Location` y `Limits`, y `ulp-json`, que depende del núcleo. JSON valida un único documento UTF-8 desde un slice. Una pila explícita mantiene el estado gramatical incluso con profundidades configuradas por encima del límite predeterminado de 256 contenedores.
 
-La cinta guarda el tipo, los offsets de inicio y fin y el índice de la siguiente entrada posterior al subárbol. Los offsets son de 32 bits y el parser valida el tamaño antes de estrecharlos. `parse` transfiere la cinta al documento. `Session::parse` la presta a cada documento y conserva la capacidad de la cinta y la pila para la llamada siguiente.
+Cada entrada de la cinta ocupa 12 bytes. Guarda los offsets de inicio y fin y una tercera palabra para el límite del subárbol o la marca de escapes de una cadena. El tipo se deduce del primer byte del valor validado. Los offsets son de 32 bits y el parser valida el tamaño antes de estrecharlos. `parse` transfiere la cinta al documento. `Session::parse` la presta a cada documento y conserva la capacidad de la cinta y la pila para la llamada siguiente.
 
-`Value::pointer` recorre un documento ya validado. La consulta evita materializar subárboles y la decodificación de cadenas ocurre al pedirlas.
+`Value::pointer` recorre un documento ya validado. La consulta evita materializar subárboles y, al igual que `get`, compara las claves escapadas por tramos. La iteración de miembros y la lectura de cadenas siguen devolviendo los valores decodificados.
 
 ## Escáner AVX2 de cadenas
 
@@ -74,6 +74,10 @@ La cinta guarda el tipo, los offsets de inicio y fin y el índice de la siguient
 La gramática, los escapes, UTF-8, la cinta y los diagnósticos se mantienen en código compartido.
 
 Las pruebas diferenciales comparan los valores, offsets y diagnósticos a ambos lados de los límites de bloque y sobre el corpus de conformidad. La CI exige detección AVX2 en Windows y Linux y vuelve a ejecutar las pruebas locales en Linux con una CPU Nehalem emulada para verificar el fallback.
+
+La validación UTF-8 AVX2 reconoce un prefijo de ASCII y secuencias canónicas de dos bytes. La máscara de continuación debe coincidir con los bits de inicio desplazados una posición, incluida la continuación pendiente entre bloques. El validador de Rust procesa el resto desde un límite de carácter y proporciona los mismos diagnósticos, incluidos los offsets de secuencias inválidas o truncadas. La validación completa sigue precediendo al análisis gramatical. [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629.html)
+
+El escáner directo escalar examina palabras de ocho bytes para saltar tramos de cadenas. Cuando una palabra contiene un candidato, el escaneo byte a byte localiza el primero. El escáner AVX2 usa ese recorrido byte a byte en sus colas.
 
 ## Índice estructural
 

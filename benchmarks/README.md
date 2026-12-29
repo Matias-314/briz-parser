@@ -11,6 +11,7 @@ El ejecutable nativo calienta y calibra cada caso hasta alcanzar la duración ob
 - Tres arrays sintéticos de 1, 1 000 y 25 000 registros con claves repetidas entre objetos, UTF-8, strings escapadas, números y arrays pequeños. El generador escribe bytes UTF-8 deterministas.
 - La muestra `twitter.json` del checkout fijado de simdjson. [Corpus upstream](https://github.com/simdjson/simdjson/blob/v3.12.3/jsonexamples/twitter.json)
 - `long-strings.json` añade tramos largos de texto con UTF-8 y algunos escapes. Los cuatro casos históricos conservan sus bytes.
+- `latin-text.json` añade texto con secuencias UTF-8 de dos bytes frecuentes para medir la validación de ese caso.
 - Antes de medir, los adaptadores analizan un documento válido y rechazan una coma final, un segundo documento, un escape inválido y UTF-8 inválido.
 
 ## Reproducción
@@ -119,6 +120,23 @@ Comparé el commit `436aa1a` y el índice compacto en Windows 11 con un Intel Co
 | `long-strings.json` | 6 148 | 2 824 | 1,50× | 1,40× |
 
 El índice compacto redujo los bytes ocupados entre un 54 % y un 79 % en este corpus. El caso escalar de `twitter.json` perdió aproximadamente un 9,5 % de caudal. El modo directo se usó como control y sigue siendo el predeterminado.
+
+## Cinta de 12 bytes, validación UTF-8 y consultas
+
+Comparación acumulada frente a `436aa1a`, con Rust 1.86.0 en Windows x86-64 sobre el i5-1235U. Las dos bibliotecas ejecutaron el parseo completo en un mismo proceso fijado a una CPU lógica. Se alternó el orden durante 13 pares por caso con lotes calibrados a 25 ms como mínimo para la versión anterior. Los factores son medianas por par.
+
+| Dataset | Directo escalar | Directo AVX2 | Índice escalar | Índice AVX2 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 registro | 0,91× | 1,11× | 1,70× | 1,65× |
+| 1 000 registros | 1,06× | 1,10× | 1,12× | 1,24× |
+| 25 000 registros | 1,08× | 1,05× | 1,44× | 1,18× |
+| `twitter.json` | 1,27× | 1,37× | 0,93× | 1,37× |
+| `long-strings.json` | 1,91× | 5,19× | 1,52× | 5,83× |
+| `latin-text.json` | 1,07× | 10,62× | 1,50× | 11,62× |
+
+El recorrido de 1 000 registros con 200 búsquedas por lote obtuvo **2,67×** cuando las claves consultadas se representaban con escapes Unicode. La suma de los valores consultados coincidió. El mismo recorrido con las claves originales obtuvo 0,96×. Las corridas individuales variaron, especialmente en las entradas pequeñas. La ganancia de más de 2× se observó en las cargas de texto o escapes, y las tablas también muestran los casos que quedaron por debajo de la versión anterior.
+
+La cinta pasó de 16 a 12 bytes por entrada, un 25 % menos por valor. Este dato mide la representación de cada entrada. El consumo total del proceso incluye capacidad reservada, índice y entrada.
 
 ## Conformidad de Briz
 
