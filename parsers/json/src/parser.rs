@@ -15,15 +15,52 @@ enum State {
     ObjectNext,
 }
 
-pub(crate) struct Frame {
-    index: usize,
+pub(crate) struct Frame<T = usize> {
+    output: T,
     state: State,
 }
 
-struct Parser<'input, 'storage, S> {
+pub(crate) trait Output {
+    type Container;
+    fn open(&mut self, start: usize, end: usize, array: bool) -> Self::Container;
+    fn close(&mut self, container: Self::Container, end: usize);
+    fn key(&mut self, container: &mut Self::Container, start: usize, end: usize, escaped: bool);
+    fn element(&mut self, _container: &mut Self::Container) {}
+    fn leaf(&mut self, start: usize, end: usize, escaped: bool);
+    fn skip_elements(&self, _container: &Self::Container) -> usize {
+        0
+    }
+    fn skipped_elements(&mut self, _container: &mut Self::Container, _count: usize) {}
+}
+
+impl Output for Vec<Entry> {
+    type Container = usize;
+    fn open(&mut self, start: usize, end: usize, _: bool) -> usize {
+        let index = self.len();
+        self.leaf(start, end, false);
+        index
+    }
+    fn close(&mut self, container: usize, end: usize) {
+        let next = self.len() as u32;
+        self[container].end = end as u32;
+        self[container].link = next;
+    }
+    fn key(&mut self, _: &mut usize, start: usize, end: usize, escaped: bool) {
+        self.leaf(start, end, escaped);
+    }
+    fn leaf(&mut self, start: usize, end: usize, escaped: bool) {
+        self.push(Entry {
+            start: start as u32,
+            end: end as u32,
+            link: u32::from(escaped),
+        });
+    }
+}
+
+struct Parser<'input, 'storage, S, O: Output> {
     input: Input<'input>,
-    tape: &'storage mut Vec<Entry>,
-    frames: &'storage mut Vec<Frame>,
+    output: &'storage mut O,
+    frames: &'storage mut Vec<Frame<O::Container>>,
     max_depth: usize,
     scanner: S,
 }
@@ -35,18 +72,7 @@ pub(crate) fn parse_into<'input>(
 ) -> Result<&'input str, Error> {
     session.tape.clear();
     session.frames.clear();
-    let max_bytes = options.limits.max_bytes.min(u32::MAX as usize);
-    if bytes.len() > max_bytes {
-        return Err(Error {
-            kind: ErrorKind::SizeLimit,
-            span: Span::new(max_bytes, bytes.len()),
-        });
-    }
-
-    let source = utf8::validate(bytes, session.scanner).map_err(|span| Error {
-        kind: ErrorKind::Utf8,
-        span,
-    })?;
+    let source = validate_source(bytes, options, session.scanner)?;
     let tape = &mut session.tape;
     let frames = &mut session.frames;
     match (session.mode, session.scanner) {
@@ -60,27 +86,54 @@ pub(crate) fn parse_into<'input>(
                 IndexCursor::new(&session.index),
             )?;
         }
-        (ParseMode::Direct, Scanner::Scalar(scanner)) => {
-            parse_document(bytes, options, tape, frames, scanner)?;
-        }
-        #[cfg(target_arch = "x86_64")]
-        (ParseMode::Direct, Scanner::Avx2(scanner)) => {
-            parse_document(bytes, options, tape, frames, scanner)?;
-        }
+        (ParseMode::Direct, scanner) => parse_direct(bytes, options, tape, frames, scanner)?,
     }
     Ok(source)
 }
 
-fn parse_document<S: Lexical>(
+pub(crate) fn validate_source(
     bytes: &[u8],
     options: Options,
-    tape: &mut Vec<Entry>,
-    frames: &mut Vec<Frame>,
+    scanner: Scanner,
+) -> Result<&str, Error> {
+    let max_bytes = options.limits.max_bytes.min(u32::MAX as usize);
+    if bytes.len() > max_bytes {
+        return Err(Error {
+            kind: ErrorKind::SizeLimit,
+            span: Span::new(max_bytes, bytes.len()),
+        });
+    }
+
+    utf8::validate(bytes, scanner).map_err(|span| Error {
+        kind: ErrorKind::Utf8,
+        span,
+    })
+}
+
+pub(crate) fn parse_direct<O: Output>(
+    bytes: &[u8],
+    options: Options,
+    output: &mut O,
+    frames: &mut Vec<Frame<O::Container>>,
+    scanner: Scanner,
+) -> Result<(), Error> {
+    match scanner {
+        Scanner::Scalar(scanner) => parse_document(bytes, options, output, frames, scanner),
+        #[cfg(target_arch = "x86_64")]
+        Scanner::Avx2(scanner) => parse_document(bytes, options, output, frames, scanner),
+    }
+}
+
+fn parse_document<S: Lexical, O: Output>(
+    bytes: &[u8],
+    options: Options,
+    output: &mut O,
+    frames: &mut Vec<Frame<O::Container>>,
     scanner: S,
 ) -> Result<(), Error> {
     let mut parser = Parser {
         input: Input::new(bytes),
-        tape,
+        output,
         frames,
         max_depth: options.limits.max_depth,
         scanner,
@@ -100,14 +153,14 @@ fn parse_document<S: Lexical>(
             State::ArrayFirst => {
                 if !parser.close(b']') {
                     parser.frames.last_mut().unwrap().state = State::ArrayNext;
-                    parser.value()?;
+                    parser.element()?;
                 }
             }
             State::ArrayNext => {
                 if !parser.close(b']') {
                     parser.expect(b',')?;
                     parser.whitespace();
-                    parser.value()?;
+                    parser.element()?;
                 }
             }
             State::ObjectFirst => {
@@ -135,6 +188,9 @@ fn parse_document<S: Lexical>(
 trait Lexical {
     fn whitespace(&mut self, input: &mut Input<'_>);
     fn string_run(&mut self, input: &mut Input<'_>);
+    fn digit_pairs(&self, _: &mut Input<'_>, _: usize) -> usize {
+        0
+    }
 }
 
 impl<S: StringScanner> Lexical for S {
@@ -144,6 +200,13 @@ impl<S: StringScanner> Lexical for S {
 
     fn string_run(&mut self, input: &mut Input<'_>) {
         input.take_prefix(|bytes| self.prefix(bytes));
+    }
+    fn digit_pairs(&self, input: &mut Input<'_>, limit: usize) -> usize {
+        let span = input.take_prefix(|bytes| {
+            let len = bytes.len().min(limit.saturating_mul(2));
+            StringScanner::digit_pairs(*self, &bytes[..len])
+        });
+        (span.end - span.start) / 2
     }
 }
 
@@ -161,7 +224,7 @@ impl Lexical for IndexCursor<'_> {
     }
 }
 
-impl<S: Lexical> Parser<'_, '_, S> {
+impl<S: Lexical, O: Output> Parser<'_, '_, S, O> {
     fn whitespace(&mut self) {
         self.scanner.whitespace(&mut self.input);
     }
@@ -191,15 +254,19 @@ impl<S: Lexical> Parser<'_, '_, S> {
         }
     }
 
-    fn push(&mut self, start: usize, link: u32) -> usize {
-        let index = self.tape.len();
-        // Each tape entry owns at least one unique input byte.
-        self.tape.push(Entry {
-            start: start as u32,
-            end: self.input.position() as u32,
-            link,
-        });
-        index
+    fn element(&mut self) -> Result<(), Error> {
+        let frame = self.frames.last_mut().unwrap();
+        let limit = self.output.skip_elements(&frame.output);
+        if limit != 0 {
+            // Each skipped pair supplies a valid value and a separator.
+            // The state machine still requires a value after the last comma.
+            let count = self.scanner.digit_pairs(&mut self.input, limit);
+            self.output.skipped_elements(&mut frame.output, count);
+            self.whitespace();
+        }
+        let frame = self.frames.last_mut().unwrap();
+        self.output.element(&mut frame.output);
+        self.value()
     }
 
     fn open(&mut self, state: State) -> Result<(), Error> {
@@ -208,8 +275,12 @@ impl<S: Lexical> Parser<'_, '_, S> {
         }
         let start = self.input.position();
         self.input.advance();
-        let index = self.push(start, 0);
-        self.frames.push(Frame { index, state });
+        let output = self.output.open(
+            start,
+            self.input.position(),
+            matches!(state, State::ArrayFirst),
+        );
+        self.frames.push(Frame { output, state });
         Ok(())
     }
 
@@ -218,26 +289,35 @@ impl<S: Lexical> Parser<'_, '_, S> {
             return false;
         }
         let frame = self.frames.pop().unwrap();
-        let next = self.tape.len() as u32;
-        let entry = &mut self.tape[frame.index];
-        entry.end = self.input.position() as u32;
-        entry.link = next;
+        self.output.close(frame.output, self.input.position());
         true
     }
 
     fn value(&mut self) -> Result<(), Error> {
         let start = self.input.position();
-        match self.input.peek() {
+        let escaped = match self.input.peek() {
             Some(b'[') => return self.open(State::ArrayFirst),
             Some(b'{') => return self.open(State::ObjectFirst),
-            Some(b'"') => return self.string(),
-            Some(b'-' | b'0'..=b'9') => self.number()?,
-            Some(b'n') => self.literal(b"null")?,
-            Some(b'f') => self.literal(b"false")?,
-            Some(b't') => self.literal(b"true")?,
+            Some(b'"') => self.string()?,
+            Some(b'-' | b'0'..=b'9') => {
+                self.number()?;
+                false
+            }
+            Some(b'n') => {
+                self.literal(b"null")?;
+                false
+            }
+            Some(b'f') => {
+                self.literal(b"false")?;
+                false
+            }
+            Some(b't') => {
+                self.literal(b"true")?;
+                false
+            }
             _ => return Err(self.unexpected()),
-        }
-        self.push(start, 0);
+        };
+        self.output.leaf(start, self.input.position(), escaped);
         Ok(())
     }
 
@@ -253,15 +333,18 @@ impl<S: Lexical> Parser<'_, '_, S> {
     }
 
     fn member(&mut self) -> Result<(), Error> {
-        self.string()?;
+        let start = self.input.position();
+        let escaped = self.string()?;
+        let frame = self.frames.last_mut().unwrap();
+        self.output
+            .key(&mut frame.output, start, self.input.position(), escaped);
         self.whitespace();
         self.expect(b':')?;
         self.whitespace();
         self.value()
     }
 
-    fn string(&mut self) -> Result<(), Error> {
-        let start = self.input.position();
+    fn string(&mut self) -> Result<bool, Error> {
         self.expect(b'"')?;
         let mut escaped = false;
         loop {
@@ -269,8 +352,7 @@ impl<S: Lexical> Parser<'_, '_, S> {
             match self.input.peek() {
                 Some(b'"') => {
                     self.input.advance();
-                    self.push(start, u32::from(escaped));
-                    return Ok(());
+                    return Ok(escaped);
                 }
                 Some(b'\\') => {
                     self.input.advance();

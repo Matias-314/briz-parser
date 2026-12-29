@@ -6,6 +6,7 @@ mod ndjson;
 mod parser;
 #[allow(unsafe_code)]
 mod scan;
+mod select;
 mod strings;
 #[allow(unsafe_code)]
 mod utf8;
@@ -16,6 +17,7 @@ use ulp_core::{Limits, Location, Span};
 
 pub use ndjson::{NdjsonError, NdjsonReader, Record};
 pub use scan::ScanBackend;
+pub use select::{select, select_with_backend, SelectError};
 pub use value::{Kind, PointerError, Value};
 
 #[derive(Clone, Copy, Debug, Default)]

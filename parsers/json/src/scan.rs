@@ -1,7 +1,7 @@
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::{
-    __m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_max_epu8, _mm256_movemask_epi8,
-    _mm256_or_si256, _mm256_set1_epi8,
+    __m256i, _mm256_cmpeq_epi8, _mm256_cmpgt_epi8, _mm256_loadu_si256, _mm256_max_epu8,
+    _mm256_movemask_epi8, _mm256_or_si256, _mm256_set1_epi8,
 };
 
 #[cfg(target_arch = "x86_64")]
@@ -81,6 +81,13 @@ impl Scanner {
 pub(crate) trait StringScanner: Copy {
     /// Counts bytes before the first quote, backslash or unescaped control byte.
     fn prefix(self, bytes: &[u8]) -> usize;
+    fn digit_pairs(self, bytes: &[u8]) -> usize {
+        bytes
+            .chunks_exact(2)
+            .take_while(|pair| pair[0].is_ascii_digit() && pair[1] == b',')
+            .count()
+            * 2
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +136,39 @@ impl StringScanner for Avx2 {
         // SAFETY: An Avx2 token is only constructed after detecting AVX2.
         unsafe { avx2_prefix(bytes) }
     }
+    fn digit_pairs(self, bytes: &[u8]) -> usize {
+        if bytes.len() < 32 {
+            return Scalar.digit_pairs(bytes);
+        }
+        // SAFETY: The token was constructed after detecting AVX2.
+        unsafe { avx2_digit_pairs(bytes) }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_digit_pairs(bytes: &[u8]) -> usize {
+    let mut blocks = bytes.chunks_exact(32);
+    // SAFETY: Loads read one full block and the caller checked AVX2.
+    unsafe {
+        let zero = _mm256_set1_epi8(b'0' as i8);
+        let nine = _mm256_set1_epi8(b'9' as i8);
+        let comma = _mm256_set1_epi8(b',' as i8);
+        for (index, chunk) in blocks.by_ref().enumerate() {
+            let block = _mm256_loadu_si256(chunk.as_ptr().cast::<__m256i>());
+            let non_digits = _mm256_movemask_epi8(_mm256_or_si256(
+                _mm256_cmpgt_epi8(zero, block),
+                _mm256_cmpgt_epi8(block, nine),
+            )) as u32;
+            let commas = _mm256_movemask_epi8(_mm256_cmpeq_epi8(block, comma)) as u32;
+            let bad = (non_digits & 0x5555_5555) | (!commas & 0xaaaa_aaaa);
+            if bad != 0 {
+                return index * 32 + (bad.trailing_zeros() as usize & !1);
+            }
+        }
+    }
+    let tail = blocks.remainder();
+    bytes.len() - tail.len() + Scalar.digit_pairs(tail)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -211,6 +251,21 @@ mod tests {
                 let mut bytes = [b'x'; 41];
                 bytes[index] = byte;
                 assert_eq!(Scalar.prefix(&bytes), byte_prefix(&bytes));
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_digit_pair_masks_stop_before_the_first_incomplete_pair() {
+        let super::Scanner::Avx2(vector) = super::Scanner::new(super::ScanBackend::Avx2) else {
+            return;
+        };
+        for position in 0..99 {
+            for byte in [b' ', b'0', b'9', b',', b'.', b']', 0x9f] {
+                let mut input = b"7,".repeat(50);
+                input[position] = byte;
+                assert_eq!(vector.digit_pairs(&input), Scalar.digit_pairs(&input));
             }
         }
     }

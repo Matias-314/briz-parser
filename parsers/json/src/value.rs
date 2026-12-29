@@ -209,27 +209,8 @@ impl<'input, 'tape> Value<'input, 'tape> {
     /// Evaluates an RFC 6901 JSON Pointer string. An unresolved reference
     /// returns `None`. A matching duplicate object key is an error.
     pub fn pointer(self, pointer: &str) -> Result<Option<Self>, PointerError> {
-        if pointer.is_empty() {
-            return Ok(Some(self));
-        }
-        let tokens = pointer
-            .strip_prefix('/')
-            .ok_or(PointerError::InvalidSyntax)?;
-        if tokens
-            .split('~')
-            .skip(1)
-            .any(|tail| !tail.starts_with(['0', '1']))
-        {
-            return Err(PointerError::InvalidSyntax);
-        }
-
         let mut current = self;
-        for token in tokens.split('/') {
-            let token = if token.contains('~') {
-                Cow::Owned(token.replace("~1", "/").replace("~0", "~"))
-            } else {
-                Cow::Borrowed(token)
-            };
+        for token in pointer_tokens(pointer)? {
             let next = match current.kind() {
                 Kind::Object => {
                     let mut matches = current
@@ -256,7 +237,37 @@ impl<'input, 'tape> Value<'input, 'tape> {
     }
 }
 
-fn array_index(token: &str) -> Option<usize> {
+pub(crate) fn pointer_tokens(
+    pointer: &str,
+) -> Result<impl Iterator<Item = Cow<'_, str>>, PointerError> {
+    let tokens = if pointer.is_empty() {
+        None
+    } else {
+        let tokens = pointer
+            .strip_prefix('/')
+            .ok_or(PointerError::InvalidSyntax)?;
+        if tokens
+            .split('~')
+            .skip(1)
+            .any(|tail| !tail.starts_with(['0', '1']))
+        {
+            return Err(PointerError::InvalidSyntax);
+        }
+        Some(tokens)
+    };
+    Ok(tokens
+        .into_iter()
+        .flat_map(|tokens| tokens.split('/'))
+        .map(|token| {
+            if token.contains('~') {
+                Cow::Owned(token.replace("~1", "/").replace("~0", "~"))
+            } else {
+                Cow::Borrowed(token)
+            }
+        }))
+}
+
+pub(crate) fn array_index(token: &str) -> Option<usize> {
     if token.is_empty()
         || (token.len() > 1 && token.starts_with('0'))
         || !token.bytes().all(|byte| byte.is_ascii_digit())
