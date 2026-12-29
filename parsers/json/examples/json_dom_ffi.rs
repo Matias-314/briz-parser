@@ -1,6 +1,6 @@
 //! C ABI adapter used only by the native comparison benchmark.
 
-use ulp_json::{parse_with_backend, Options, ScanBackend};
+use ulp_json::{parse_with_mode, Options, ParseMode, ScanBackend};
 
 #[no_mangle]
 pub extern "C" fn ulp_benchmark_has_avx2() -> bool {
@@ -16,6 +16,7 @@ pub unsafe extern "C" fn ulp_benchmark_parse_json(
     input: *const u8,
     length: usize,
     prefer_avx2: bool,
+    indexed: bool,
 ) -> bool {
     // SAFETY: The C++ harness keeps its immutable padded string alive for this call.
     let bytes = unsafe { std::slice::from_raw_parts(input, length) };
@@ -24,5 +25,10 @@ pub unsafe extern "C" fn ulp_benchmark_parse_json(
     } else {
         ScanBackend::Scalar
     };
-    parse_with_backend(bytes, Options::default(), backend).is_ok()
+    let mode = if indexed {
+        ParseMode::Indexed
+    } else {
+        ParseMode::Direct
+    };
+    parse_with_mode(bytes, Options::default(), backend, mode).is_ok()
 }

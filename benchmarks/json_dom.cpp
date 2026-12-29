@@ -17,11 +17,12 @@
 using Clock = std::chrono::steady_clock;
 
 extern "C" bool ulp_benchmark_has_avx2();
-extern "C" bool ulp_benchmark_parse_json(const char *input, std::size_t length, bool prefer_avx2);
+extern "C" bool ulp_benchmark_parse_json(
+    const char *input, std::size_t length, bool prefer_avx2, bool indexed);
 
-template <bool PreferAvx2>
+template <bool PreferAvx2, bool Indexed = false>
 bool parse_ulp(const simdjson::padded_string &input) {
-    return ulp_benchmark_parse_json(input.data(), input.size(), PreferAvx2);
+    return ulp_benchmark_parse_json(input.data(), input.size(), PreferAvx2, Indexed);
 }
 
 bool parse_simdjson(const simdjson::padded_string &input) {
@@ -47,13 +48,15 @@ void verify_adapters() {
         yyjson_read(valid.data(), valid.size(), YYJSON_READ_NOFLAG), &yyjson_doc_free);
     if (!document ||
         yyjson_get_int(yyjson_arr_get(yyjson_obj_get(yyjson_doc_get_root(document.get()), "value"), 0)) != 42 ||
-        !parse_ulp<false>(valid) || !parse_ulp<true>(valid)) {
+        !parse_ulp<false>(valid) || !parse_ulp<true>(valid) ||
+        !parse_ulp<false, true>(valid) || !parse_ulp<true, true>(valid)) {
         throw std::runtime_error("yyjson or ULP: valid document failed");
     }
     for (const std::string_view invalid : {"[1,]", "{} {}", "\"\\x\"", "\"\xc0\xaf\""}) {
         const simdjson::padded_string bytes(invalid);
         if (parse_simdjson(bytes) || parse_yyjson(bytes) ||
-            parse_ulp<false>(bytes) || parse_ulp<true>(bytes)) {
+            parse_ulp<false>(bytes) || parse_ulp<true>(bytes) ||
+            parse_ulp<false, true>(bytes) || parse_ulp<true, true>(bytes)) {
             throw std::runtime_error("an adapter accepted invalid JSON");
         }
     }
@@ -134,11 +137,14 @@ int main(int argc, char **argv) {
             std::string implementation;
             bool (*parse)(const simdjson::padded_string &);
         };
-        std::array<Adapter, 4> adapters{{
+        const bool avx2 = ulp_benchmark_has_avx2();
+        std::array<Adapter, 6> adapters{{
             {"simdjson", "simdjson", simdjson::get_active_implementation()->name(), parse_simdjson},
             {"yyjson", "yyjson", "default", parse_yyjson},
             {"ulp-scalar", "ulp-json", "scalar", parse_ulp<false>},
-            {"ulp-avx2", "ulp-json", ulp_benchmark_has_avx2() ? "avx2" : "scalar-fallback", parse_ulp<true>},
+            {"ulp-avx2", "ulp-json", avx2 ? "avx2" : "scalar-fallback", parse_ulp<true>},
+            {"ulp-index-scalar", "ulp-json", "index-scalar", parse_ulp<false, true>},
+            {"ulp-index-avx2", "ulp-json", avx2 ? "index-avx2" : "index-scalar-fallback", parse_ulp<true, true>},
         }};
         const auto first = std::find_if(adapters.begin(), adapters.end(), [&](const Adapter &adapter) {
             return adapter.id == first_parser;

@@ -114,9 +114,10 @@ def main():
         return
 
     rows = []
+    adapters = ("simdjson", "yyjson", "ulp-scalar", "ulp-avx2", "ulp-index-scalar", "ulp-index-avx2")
     for index, path in enumerate(datasets(simdjson)):
         digest = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
-        first = ("simdjson", "yyjson", "ulp-scalar", "ulp-avx2")[index % 4]
+        first = adapters[index % len(adapters)]
         output = run(binary, path, str(args.samples), str(args.target_ms), first, capture=True)
         rows.extend([[path.name, digest, first, *row] for row in csv.reader(output.splitlines())])
 
