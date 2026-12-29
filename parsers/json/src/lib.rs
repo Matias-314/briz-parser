@@ -2,6 +2,7 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod index;
+mod ndjson;
 mod parser;
 #[allow(unsafe_code)]
 mod scan;
@@ -13,6 +14,7 @@ mod value;
 use std::{borrow::Cow, fmt};
 use ulp_core::{Limits, Location, Span};
 
+pub use ndjson::{NdjsonError, NdjsonReader, Record};
 pub use scan::ScanBackend;
 pub use value::{Kind, PointerError, Value};
 
