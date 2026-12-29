@@ -1,0 +1,59 @@
+name: JSON backends
+
+on:
+  push:
+    branches: [feat/avx2-json]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: Parity on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    env:
+      BRIZ_EXPECT_BACKEND: avx2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Install Rust and load the pinned conformance corpus
+        shell: bash
+        run: |
+          rustup toolchain install 1.86.0 --profile minimal
+          rustup override set 1.86.0
+          git -c core.autocrlf=false clone --quiet https://github.com/nst/JSONTestSuite.git build/json-test-suite
+          git -C build/json-test-suite checkout --quiet --detach 1ef36fa01286573e846ac449e8683f8833c5b26a
+      - name: Compare backend results and diagnostics
+        run: |
+          cargo test --locked --workspace
+          cargo test --locked -p ulp-json --test conformance json_test_suite -- --ignored --nocapture
+      - name: Verify runtime fallback without AVX2
+        if: runner.os == 'Linux'
+        env:
+          BRIZ_EXPECT_BACKEND: scalar
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu Nehalem
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user
+          cargo test --locked --target x86_64-unknown-linux-gnu -p ulp-json --test conformance
+      - name: Benchmark both backends and the reference parsers
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv build/zig-env
+          build/zig-env/bin/python -m pip install --disable-pip-version-check ziglang==0.15.2
+          zig_path=$(build/zig-env/bin/python -c 'from pathlib import Path; import ziglang; print(Path(ziglang.__file__).with_name("zig"))')
+          python3 benchmarks/run.py --zig "$zig_path"
+      - name: Upload the Linux benchmark results
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: json-backends-linux
+          path: |
+            build/benchmarks/json-dom.csv
+            build/benchmarks/environment.json
+          if-no-files-found: error
