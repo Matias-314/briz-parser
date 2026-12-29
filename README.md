@@ -38,6 +38,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Mantiene las claves duplicadas en orden.** `get` devuelve la primera y JSON Pointer informa de ambigüedad al referenciar una clave duplicada.
 - **Reutiliza memoria.** Usa `Session` para conservar la capacidad de la cinta y de la pila entre documentos. Puedes ajustar los límites de entrada y profundidad con `Options`.
 
+## Extraer un valor
+
+`select` devuelve el texto original del valor indicado por JSON Pointer. Valida todo el documento y conserva los errores de la gramática y de la ruta sin construir la cinta de valores.
+
+```rust
+let input = br#"{"measurements":[1,2,3],"id":42}"#;
+assert_eq!(ulp_json::select(input, "/measurements/2")?, Some("3"));
+assert_eq!(ulp_json::select(input, "/missing")?, None);
+# Ok::<(), ulp_json::SelectError>(())
+```
+
 ## Leer NDJSON
 
 ```rust

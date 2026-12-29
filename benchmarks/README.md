@@ -160,6 +160,26 @@ cargo run --locked --release -p ulp-json --example ndjson_throughput
 
 El microbenchmark lee 100 000 registros desde memoria con el mismo `BufReader` y verifica la misma suma de IDs. Compara `read_until` y un documento nuevo por línea con el lector que reutiliza la sesión. En dos ejecuciones alternadas en Windows x86-64, la mediana de 13 lotes dio 158–163 MiB/s para la referencia y 259–265 MiB/s para NDJSON, alrededor de 1,63×. La primera lectura quedó entre 0,5 y 1,3 µs en ambos casos. Las cifras no incluyen E/S de disco.
 
+La comparación que también reutiliza `Session` dio 269,89 MiB/s para `read_until + Session` y 254,98 MiB/s para `NdjsonReader` en Windows. En la misma corrida, `read_until + parse` alcanzó 135,35 MiB/s. La mayor parte de la ganancia proviene de reutilizar la sesión. El lector ofrece límites por registro, ubicación de errores y recuperación de líneas inválidas.
+
+## Extracción selectiva
+
+```sh
+cargo run --locked --release -p ulp-json --example selective_throughput
+```
+
+La comparación usa `parse` + `pointer` y `select`, con el mismo backend y la misma validación del documento completo. En cada caso alterna el orden de 13 pares de lotes y comprueba que se devuelve el mismo valor. En Windows x86-64 se observaron estas medianas:
+
+| Carga | Ruta | Backend | Factor selectivo |
+| --- | --- | --- | ---: |
+| Un millón de puntuaciones de un dígito | Primera | AVX2 | 117,82× |
+| Un millón de puntuaciones de un dígito | Última | AVX2 | 125,84× |
+| Un millón de puntuaciones de un dígito | Ausente | AVX2 | 143,16× |
+| Un millón de puntuaciones de un dígito | Última | Escalar | 34,24× |
+| 35 000 registros mixtos | Primera, última y ausente | AVX2 | 1,40–1,49× |
+
+Las puntuaciones ejercitan el caso de enteros compactos que se puede validar por bloques. Los factores varían con la carga, el backend y el coste de construir la cinta completa. Los registros mixtos ejercitan la gramática general.
+
 ## Conformidad de Briz
 
 Desde la raíz, con Git y Rust instalados:

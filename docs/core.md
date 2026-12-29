@@ -67,6 +67,12 @@ Cada entrada de la cinta ocupa 12 bytes. Guarda los offsets de inicio y fin y un
 
 `Value::pointer` recorre un documento ya validado. La consulta evita materializar subárboles y, al igual que `get`, compara las claves escapadas por tramos. La iteración de miembros y la lectura de cadenas siguen devolviendo los valores decodificados.
 
+## Selección durante la validación
+
+`select` y `select_with_backend` usan la misma gramática que el parser completo. La salida selectiva lleva el avance del JSON Pointer en los marcos de anidamiento y guarda únicamente el intervalo del valor solicitado. El resultado presta un slice del documento original. Los errores JSON tienen prioridad incluso cuando aparecen después del valor seleccionado. Las claves ambiguas y las rutas ausentes siguen las reglas de `Value::pointer`.
+
+Para arrays compactos, la validación puede aceptar bloques de pares de un dígito y una coma hasta alcanzar el índice consultado. El escáner de pares se detiene antes del primer par que no coincide. La máquina de estados sigue exigiendo un valor después de la última coma, de modo que el atajo no acepta comas finales ni omite diagnósticos. Las demás formas de número y separadores se procesan con las reglas generales.
+
 ## Escáner AVX2 de cadenas
 
 `Session` resuelve una implementación al crearse. En x86-64, Rust comprueba que AVX2 se puede ejecutar antes de construir el escáner SIMD. El parser selecciona la implementación resuelta al comenzar el documento y la usa para localizar comillas, barras inversas y controles sin escapar. Cada bloque completo de 32 bytes produce una máscara, cuyo primer bit indica dónde debe retomar el parser. La cola parcial se escanea de forma escalar y las lecturas SIMD nunca salen del slice.
