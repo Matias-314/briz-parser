@@ -65,4 +65,12 @@ El workspace contiene `ulp-core`, con `Input`, `Span`, `Location` y `Limits`, y 
 
 La cinta guarda el tipo, los offsets de inicio y fin y el índice de la siguiente entrada posterior al subárbol. Los offsets son de 32 bits y el parser valida el tamaño antes de estrecharlos. `parse` transfiere la cinta al documento. `Session::parse` la presta a cada documento y conserva la capacidad de la cinta y la pila para la llamada siguiente.
 
-`Value::pointer` recorre un documento ya validado. La consulta evita materializar subárboles y la decodificación de cadenas ocurre al pedirlas. El backend AVX2 y la entrada por bloques se incorporarán en fases posteriores.
+`Value::pointer` recorre un documento ya validado. La consulta evita materializar subárboles y la decodificación de cadenas ocurre al pedirlas.
+
+## Escáner AVX2 de cadenas
+
+`Session` resuelve una implementación al crearse. En x86-64, Rust comprueba que AVX2 se puede ejecutar antes de construir el escáner SIMD. El parser selecciona la implementación resuelta al comenzar el documento y la usa para localizar comillas, barras inversas y controles sin escapar. Cada bloque completo de 32 bytes produce una máscara, cuyo primer bit indica dónde debe retomar el parser. La cola parcial se escanea de forma escalar y las lecturas SIMD nunca salen del slice.
+
+La gramática, los escapes, UTF-8, el tape y los diagnósticos se mantienen en código compartido. El índice estructural del documento y el procesamiento incremental quedan para fases posteriores.
+
+Las pruebas diferenciales comparan los valores, offsets y diagnósticos a ambos lados de los límites de bloque y sobre el corpus de conformidad. La CI exige detección AVX2 en Windows y Linux y vuelve a ejecutar las pruebas locales en Linux con una CPU Nehalem emulada para verificar el fallback.
