@@ -106,6 +106,20 @@ Caudal en MiB/s. Cada comparación incluye la construcción del índice y la val
 
 AVX2 aceleró el modo indexado frente a su variante escalar en los cinco archivos de la comparativa de cada plataforma. El modo directo AVX2 siguió ganando al indexado AVX2 en la misma operación, así que `ParseMode::Indexed` es optativo. La CI ejecutó la paridad en Windows y Linux y repitió el corpus en Linux con QEMU Nehalem para exigir el fallback sin AVX2.
 
+## Índice compacto
+
+Comparé el commit `436aa1a` y el índice compacto en Windows 11 con un Intel Core i5-1235U y Rust 1.86.0 en Release. Las dos bibliotecas hicieron el mismo parseo completo dentro de un solo proceso fijado a una CPU lógica. Cada razón es la mediana de 13 pares alternados, con lotes calibrados para durar al menos 25 ms en la versión anterior. Los bytes corresponden al contenido ocupado por las entradas del índice, excluyendo capacidad sobrante, cinta y memoria del asignador.
+
+| Dataset | Índice anterior (bytes) | Índice compacto (bytes) | Factor escalar | Factor AVX2 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 registro | 152 | 32 | 1,29× | 1,55× |
+| 1 000 registros | 148 004 | 34 184 | 1,23× | 1,14× |
+| 25 000 registros | 3 700 004 | 895 184 | 1,31× | 1,29× |
+| `twitter.json` | 298 368 | 132 392 | 0,91× | 1,32× |
+| `long-strings.json` | 6 148 | 2 824 | 1,50× | 1,40× |
+
+El índice compacto redujo los bytes ocupados entre un 54 % y un 79 % en este corpus. El caso escalar de `twitter.json` perdió aproximadamente un 9,5 % de caudal. El modo directo se usó como control y sigue siendo el predeterminado.
+
 ## Conformidad de Briz
 
 Desde la raíz, con Git y Rust instalados:
