@@ -3,6 +3,7 @@ use ulp_core::{Input, Span};
 use crate::index::{is_whitespace, IndexCursor};
 use crate::scan::{Scanner, StringScanner};
 use crate::strings::read_escape;
+use crate::utf8;
 use crate::value::Entry;
 use crate::{Error, ErrorKind, Options, ParseMode, Session};
 
@@ -42,14 +43,9 @@ pub(crate) fn parse_into<'input>(
         });
     }
 
-    let source = std::str::from_utf8(bytes).map_err(|error| Error {
+    let source = utf8::validate(bytes, session.scanner).map_err(|span| Error {
         kind: ErrorKind::Utf8,
-        span: Span::new(
-            error.valid_up_to(),
-            error
-                .error_len()
-                .map_or(bytes.len(), |len| error.valid_up_to() + len),
-        ),
+        span,
     })?;
     let tape = &mut session.tape;
     let frames = &mut session.frames;

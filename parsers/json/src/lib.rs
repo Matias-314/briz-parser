@@ -6,6 +6,8 @@ mod parser;
 #[allow(unsafe_code)]
 mod scan;
 mod strings;
+#[allow(unsafe_code)]
+mod utf8;
 mod value;
 
 use std::{borrow::Cow, fmt};
