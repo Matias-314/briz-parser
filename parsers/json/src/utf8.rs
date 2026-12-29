@@ -12,7 +12,7 @@ pub(crate) fn validate(bytes: &[u8], scanner: Scanner) -> Result<&str, Span> {
     #[cfg(target_arch = "x86_64")]
     let prefix = if bytes.len() >= 128 && matches!(scanner, Scanner::Avx2(_)) {
         // SAFETY: The scanner variant can only be constructed on an AVX2 host.
-        unsafe { ascii_two_byte_prefix(bytes) }
+        unsafe { validated_prefix(bytes) }
     } else {
         0
     };
@@ -38,9 +38,10 @@ pub(crate) fn validate(bytes: &[u8], scanner: Scanner) -> Result<&str, Span> {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn ascii_two_byte_prefix(bytes: &[u8]) -> usize {
+unsafe fn validated_prefix(bytes: &[u8]) -> usize {
     let mut end = 0;
-    let mut pending = 0;
+    let mut pending = 0u64;
+    let mut previous = 0;
     // SAFETY: The caller checked AVX2. Unaligned reads are limited to full blocks.
     unsafe {
         let c1 = _mm256_set1_epi8(0xc1u8 as i8);
@@ -60,18 +61,63 @@ unsafe fn ascii_two_byte_prefix(bytes: &[u8]) -> usize {
                     _mm256_cmpgt_epi8(e0, block),
                 )) as u32;
 
-                // Every high byte must be a C2..DF leader or an 80..BF follower.
-                // A follower is legal exactly one byte after a leader.
-                if high != (leaders | continuation) || continuation != ((leaders << 1) | pending) {
+                let remaining = high ^ (leaders | continuation);
+                let mut expected = pending | (u64::from(leaders) << 1);
+                if remaining != 0 {
+                    let above = |byte: u8| _mm256_cmpgt_epi8(block, _mm256_set1_epi8(byte as i8));
+                    let below = |byte: u8| _mm256_cmpgt_epi8(_mm256_set1_epi8(byte as i8), block);
+                    let three =
+                        _mm256_movemask_epi8(_mm256_and_si256(above(0xdf), below(0xf0))) as u32;
+                    let four =
+                        _mm256_movemask_epi8(_mm256_and_si256(above(0xef), below(0xf5))) as u32;
+                    if remaining != (three | four) {
+                        break;
+                    }
+                    let multi = u64::from(three | four);
+                    expected |= (multi << 1) | (multi << 2) | (u64::from(four) << 3);
+
+                    // These leaders restrict their second byte to prevent
+                    // overlong sequences, surrogate values and values > U+10FFFF.
+                    let marked = |byte: u8| {
+                        (_mm256_movemask_epi8(_mm256_cmpeq_epi8(
+                            block,
+                            _mm256_set1_epi8(byte as i8),
+                        )) as u32)
+                            << 1
+                    };
+                    if marked(0xe0) & _mm256_movemask_epi8(below(0xa0)) as u32 != 0
+                        || marked(0xed) & _mm256_movemask_epi8(above(0x9f)) as u32 != 0
+                        || marked(0xf0) & _mm256_movemask_epi8(below(0x90)) as u32 != 0
+                        || marked(0xf4) & _mm256_movemask_epi8(above(0x8f)) as u32 != 0
+                    {
+                        break;
+                    }
+                }
+                if continuation != expected as u32
+                    || matches!(
+                        (previous, chunk[0]),
+                        (0xe0, 0x80..=0x9f)
+                            | (0xed, 0xa0..=0xbf)
+                            | (0xf0, 0x80..=0x8f)
+                            | (0xf4, 0x90..=0xbf)
+                    )
+                {
                     break;
                 }
-                pending = leaders >> 31;
+                pending = expected >> 32;
             }
+            previous = chunk[31];
             end += 32;
         }
     }
-    // Keep an incomplete leader in the standard validator's suffix.
-    end - pending as usize
+    // Keep the entire incomplete character in the standard validator's suffix.
+    if pending != 0 {
+        end -= 1;
+        while bytes[end] & 0xc0 == 0x80 {
+            end -= 1;
+        }
+    }
+    end
 }
 
 #[cfg(test)]
@@ -105,5 +151,53 @@ mod tests {
         assert_eq!(validate(&truncated, vector), validate(&truncated, scalar));
         let text = format!("{}é{}界🚀é", "x".repeat(31), "é".repeat(90));
         assert_eq!(validate(text.as_bytes(), vector), Ok(text.as_str()));
+    }
+
+    #[test]
+    fn utf8_three_and_four_byte_sequences_cross_blocks() {
+        let scalar = Scanner::new(ScanBackend::Scalar);
+        let vector = Scanner::new(ScanBackend::Avx2);
+        let sequences: &[&[u8]] = &[
+            "界".as_bytes(),
+            "🚀".as_bytes(),
+            "\u{0800}".as_bytes(),
+            "\u{d7ff}".as_bytes(),
+            "\u{10000}".as_bytes(),
+            "\u{10ffff}".as_bytes(),
+            b"\xe0\x9f\xbf",
+            b"\xed\xa0\x80",
+            b"\xf0\x8f\xbf\xbf",
+            b"\xf4\x90\x80\x80",
+            b"\xf5\x80\x80\x80",
+        ];
+        for offset in 27..=35 {
+            for sequence in sequences {
+                let mut bytes = b"x".repeat(offset);
+                bytes.extend_from_slice(sequence);
+                bytes.resize(161, b'x');
+                assert_eq!(
+                    validate(&bytes, vector),
+                    validate(&bytes, scalar),
+                    "{offset}: {sequence:?}"
+                );
+            }
+        }
+        for start in 125..128 {
+            for lead in [0xe0, 0xed, 0xf0, 0xf4] {
+                let mut bytes = [b'x'; 128];
+                bytes[start] = lead;
+                bytes[start + 1..].fill(0xa0);
+                assert_eq!(validate(&bytes, vector), validate(&bytes, scalar));
+            }
+        }
+        #[cfg(target_arch = "x86_64")]
+        if ScanBackend::Avx2.is_available() {
+            let text = "界🚀é".repeat(96);
+            // SAFETY: AVX2 was detected above.
+            assert_eq!(
+                unsafe { super::validated_prefix(text.as_bytes()) },
+                text.len()
+            );
+        }
     }
 }
