@@ -88,11 +88,31 @@ pub(crate) struct Scalar;
 
 impl StringScanner for Scalar {
     fn prefix(self, bytes: &[u8]) -> usize {
-        bytes
-            .iter()
-            .take_while(|&&byte| is_plain_string_byte(byte))
-            .count()
+        const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+        const LOW_BITS: u64 = 0x0101_0101_0101_0101;
+        let has_zero_byte = |word: u64| (word.wrapping_sub(LOW_BITS) & !word & HIGH_BITS) != 0;
+
+        let mut remaining = bytes;
+        while let Some((chunk, tail)) = remaining.split_first_chunk::<8>() {
+            let word = u64::from_ne_bytes(*chunk);
+            // A control byte has no high three bits, and XOR detects exact matches.
+            if has_zero_byte(word & 0xe0e0_e0e0_e0e0_e0e0)
+                || has_zero_byte(word ^ 0x2222_2222_2222_2222)
+                || has_zero_byte(word ^ 0x5c5c_5c5c_5c5c_5c5c)
+            {
+                break;
+            }
+            remaining = tail;
+        }
+        bytes.len() - remaining.len() + byte_prefix(remaining)
     }
+}
+
+fn byte_prefix(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .take_while(|&&byte| is_plain_string_byte(byte))
+        .count()
 }
 
 /// Its private field restricts construction to the runtime AVX2 check above.
@@ -104,7 +124,7 @@ pub(crate) struct Avx2(());
 impl StringScanner for Avx2 {
     fn prefix(self, bytes: &[u8]) -> usize {
         if bytes.len() < 32 {
-            return Scalar.prefix(bytes);
+            return byte_prefix(bytes);
         }
         // SAFETY: An Avx2 token is only constructed after detecting AVX2.
         unsafe { avx2_prefix(bytes) }
@@ -133,7 +153,7 @@ unsafe fn avx2_prefix(bytes: &[u8]) -> usize {
         }
     }
     let tail = chunks.remainder();
-    bytes.len() - tail.len() + Scalar.prefix(tail)
+    bytes.len() - tail.len() + byte_prefix(tail)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -178,4 +198,20 @@ unsafe fn avx2_index(bytes: &[u8], blocks: &mut Vec<CandidateBlock>) {
     }
     let tail = chunks.remainder();
     state.append_scalar(tail, bytes.len() - tail.len(), blocks);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{byte_prefix, Scalar, StringScanner};
+
+    #[test]
+    fn word_scan_matches_byte_scan_at_every_position() {
+        for index in 0..41 {
+            for byte in 0..=u8::MAX {
+                let mut bytes = [b'x'; 41];
+                bytes[index] = byte;
+                assert_eq!(Scalar.prefix(&bytes), byte_prefix(&bytes));
+            }
+        }
+    }
 }
