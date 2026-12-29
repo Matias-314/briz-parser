@@ -38,6 +38,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **Mantiene las claves duplicadas en orden.** `get` devuelve la primera y JSON Pointer informa de ambigüedad al referenciar una clave duplicada.
 - **Reutiliza memoria.** Usa `Session` para conservar la capacidad de la cinta y de la pila entre documentos. Puedes ajustar los límites de entrada y profundidad con `Options`.
 
+## Leer NDJSON
+
+```rust
+use std::io::BufReader;
+use ulp_json::{NdjsonReader, Options};
+
+let bytes = b"{\"id\":1}\n{\"id\":2}\n";
+let mut records = NdjsonReader::new(BufReader::new(&bytes[..]), Options::default());
+let mut sum = 0;
+while let Some(record) = records.next_record()? {
+    sum += record.document.root().get("id").unwrap().as_u64().unwrap();
+}
+assert_eq!(sum, 3);
+# Ok::<(), ulp_json::NdjsonError>(())
+```
+
+`Options::limits.max_bytes` limita el tamaño de cada registro. Cada documento presta su texto y cinta hasta el siguiente avance. Una línea malformada devuelve su número y offset, y el lector puede continuar con la siguiente.
+
 ## Pruebas y benchmarks
 
 ```sh
@@ -49,6 +67,6 @@ La comparativa ejecuta las cuatro combinaciones de modo y backend sobre el mismo
 
 ## Cómo está construido
 
-`ulp-core` aporta el cursor de bytes, los intervalos, las posiciones y los límites. `ulp-json` contiene la gramática, el escáner, el índice estructural y la cinta de valores. La implementación actual procesa documentos completos desde memoria. [Diseño de ULP](docs/core.md) · [Arquitecturas de referencia](docs/research.md)
+`ulp-core` aporta el cursor de bytes, los intervalos, las posiciones y los límites. `ulp-json` contiene la gramática, el escáner, el índice estructural, la cinta de valores y el lector NDJSON. [Diseño de ULP](docs/core.md) · [Arquitecturas de referencia](docs/research.md)
 
 [Licencia MIT](LICENSE)

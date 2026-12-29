@@ -12,6 +12,7 @@ El ejecutable nativo calienta y calibra cada caso hasta alcanzar la duración ob
 - La muestra `twitter.json` del checkout fijado de simdjson. [Corpus upstream](https://github.com/simdjson/simdjson/blob/v3.12.3/jsonexamples/twitter.json)
 - `long-strings.json` añade tramos largos de texto con UTF-8 y algunos escapes. Los cuatro casos históricos conservan sus bytes.
 - `latin-text.json` añade texto con secuencias UTF-8 de dos bytes frecuentes para medir la validación de ese caso.
+- `cjk-emoji.json` combina texto chino, japonés y coreano con emoji y texto latino para medir secuencias UTF-8 de tres y cuatro bytes.
 - Antes de medir, los adaptadores analizan un documento válido y rechazan una coma final, un segundo documento, un escape inválido y UTF-8 inválido.
 
 ## Reproducción
@@ -137,6 +138,27 @@ Comparación acumulada frente a `436aa1a`, con Rust 1.86.0 en Windows x86-64 sob
 El recorrido de 1 000 registros con 200 búsquedas por lote obtuvo **2,67×** cuando las claves consultadas se representaban con escapes Unicode. La suma de los valores consultados coincidió. El mismo recorrido con las claves originales obtuvo 0,96×. Las corridas individuales variaron, especialmente en las entradas pequeñas. La ganancia de más de 2× se observó en las cargas de texto o escapes, y las tablas también muestran los casos que quedaron por debajo de la versión anterior.
 
 La cinta pasó de 16 a 12 bytes por entrada, un 25 % menos por valor. Este dato mide la representación de cada entrada. El consumo total del proceso incluye capacidad reservada, índice y entrada.
+
+## Unicode de tres y cuatro bytes
+
+Comparativa incremental frente a `78b071f` en el mismo proceso fijado a una CPU lógica, con Rust 1.86.0 en Release y 13 pares alternados por caso. Las cifras miden el parseo completo.
+
+| Dataset | Directo AVX2 | Índice AVX2 |
+| --- | ---: | ---: |
+| `twitter.json` | 1,22× | 1,10× |
+| `long-strings.json` | 1,01× | 0,97× |
+| `latin-text.json` | 0,99× | 0,99× |
+| `cjk-emoji.json` | 3,80× | 3,73× |
+
+Los registros sintéticos quedaron entre 1,01× y 1,03× de la referencia en esta serie.
+
+## NDJSON
+
+```sh
+cargo run --locked --release -p ulp-json --example ndjson_throughput
+```
+
+El microbenchmark lee 100 000 registros desde memoria con el mismo `BufReader` y verifica la misma suma de IDs. Compara `read_until` y un documento nuevo por línea con el lector que reutiliza la sesión. En dos ejecuciones alternadas en Windows x86-64, la mediana de 13 lotes dio 158–163 MiB/s para la referencia y 259–265 MiB/s para NDJSON, alrededor de 1,63×. La primera lectura quedó entre 0,5 y 1,3 µs en ambos casos. Las cifras no incluyen E/S de disco.
 
 ## Conformidad de Briz
 

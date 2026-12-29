@@ -75,7 +75,7 @@ La gramática, los escapes, UTF-8, la cinta y los diagnósticos se mantienen en 
 
 Las pruebas diferenciales comparan los valores, offsets y diagnósticos a ambos lados de los límites de bloque y sobre el corpus de conformidad. La CI exige detección AVX2 en Windows y Linux y vuelve a ejecutar las pruebas locales en Linux con una CPU Nehalem emulada para verificar el fallback.
 
-La validación UTF-8 AVX2 reconoce un prefijo de ASCII y secuencias canónicas de dos bytes. La máscara de continuación debe coincidir con los bits de inicio desplazados una posición, incluida la continuación pendiente entre bloques. El validador de Rust procesa el resto desde un límite de carácter y proporciona los mismos diagnósticos, incluidos los offsets de secuencias inválidas o truncadas. La validación completa sigue precediendo al análisis gramatical. [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629.html)
+La validación UTF-8 AVX2 empieza por una ruta para ASCII y secuencias de dos bytes. Si encuentra un carácter de tres o cuatro bytes, continúa desde el último límite de carácter con máscaras que verifican todos los rangos UTF-8, incluidos los límites de sustitutos, secuencias sobrelargas y U+10FFFF. El validador de Rust procesa la cola o el sufijo rechazado desde un límite de carácter para conservar los offsets exactos. La validación completa sigue precediendo al análisis gramatical. [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629.html)
 
 El escáner directo escalar examina palabras de ocho bytes para saltar tramos de cadenas. Cuando una palabra contiene un candidato, el escaneo byte a byte localiza el primero. El escáner AVX2 usa ese recorrido byte a byte en sus colas.
 
@@ -86,3 +86,9 @@ El escáner directo escalar examina palabras de ocho bytes para saltar tramos de
 AVX2 clasifica bloques completos de 32 bytes. Un XOR de prefijos propaga el estado de cadena y una pasada por los eventos de comilla y barra resuelve los escapes. Los bloques interiores con bytes ordinarios se omiten después de consumir un posible escape pendiente. Entre bloques se conserva el estado de cadena, escape y token. La cola y el backend escalar comparten la transición byte a byte y pueden saltar tramos ordinarios dentro de cadenas.
 
 Durante la validación, el cursor indexado consulta el primer bit activo a partir de la posición actual para saltar tramos de cadenas y espacios. Comprueba el byte actual antes de saltar espacios, ya que una palabra malformada puede interrumpirse en mitad de un token. Los números, literales, escapes y contenedores usan la misma máquina de estados que el modo directo. En una sesión indexada, la capacidad del vector se conserva hasta el siguiente documento. Las entradas ocupadas cuestan ocho bytes por bloque con candidatos.
+
+## NDJSON incremental
+
+`NdjsonReader<R: BufRead>` entrega un documento por avance. Reutiliza el buffer de línea y la sesión del parser, y limita el contenido que copia a `max_bytes + 2` para admitir CRLF en el límite. Si una línea supera ese tamaño, descarta su resto por bloques hasta el siguiente LF. El lector y la cinta conservan su capacidad para usos posteriores.
+
+Cada registro expone su línea física y su offset absoluto. Los diagnósticos JSON conservan su intervalo relativo al registro. El lector admite LF, CRLF y un último registro sin LF, omite líneas vacías y rechaza retornos de carro dentro de un registro. Un error de registro permite continuar. Un fallo de E/S termina el lector.

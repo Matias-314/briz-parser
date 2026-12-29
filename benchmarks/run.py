@@ -98,6 +98,11 @@ def datasets(simdjson):
     data = json.dumps([text * 128] * 256, ensure_ascii=False)
     (ROOT / path).write_bytes(data.encode("utf-8"))
     yield path
+    path = directory / "cjk-emoji.json"
+    text = "漢字とカタカナ 한국어 👩🏽‍🚀🌍 · café "
+    data = json.dumps([text * 128] * 192, ensure_ascii=False)
+    (ROOT / path).write_bytes(data.encode("utf-8"))
+    yield path
 
 
 def main():
