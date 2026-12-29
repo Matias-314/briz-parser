@@ -2,7 +2,7 @@ name: JSON backends
 
 on:
   push:
-    branches: [feat/avx2-json, feat/simd-structural-index]
+    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer]
   workflow_dispatch:
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           cargo test --locked --workspace
-          cargo test --locked -p ulp-json --test conformance json_test_suite -- --ignored --nocapture
+          cargo test --locked -p ulp-json --tests -- --ignored --nocapture
       - name: Verify runtime fallback without AVX2
         if: runner.os == 'Linux'
         env:
@@ -42,7 +42,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-user
           cargo test --locked --target x86_64-unknown-linux-gnu -p ulp-json
-          cargo test --locked --target x86_64-unknown-linux-gnu -p ulp-json --test conformance json_test_suite -- --ignored --nocapture
+          cargo test --locked --target x86_64-unknown-linux-gnu -p ulp-json --tests -- --ignored --nocapture
       - name: Benchmark both backends and the reference parsers
         if: runner.os == 'Linux'
         run: |
@@ -50,6 +50,11 @@ jobs:
           build/zig-env/bin/python -m pip install --disable-pip-version-check ziglang==0.15.2
           zig_path=$(build/zig-env/bin/python -c 'from pathlib import Path; import ziglang; print(Path(ziglang.__file__).with_name("zig"))')
           python3 benchmarks/run.py --zig "$zig_path"
+      - name: Benchmark selective lookup and NDJSON
+        if: runner.os == 'Linux'
+        run: |
+          cargo run --locked --release -p ulp-json --example selective_throughput
+          cargo run --locked --release -p ulp-json --example ndjson_throughput
       - name: Upload the Linux benchmark results
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
