@@ -58,3 +58,11 @@ El parsing de un slice completo presta rangos con la vida útil de la entrada. E
 | Optimización global | Revisar costes de asignación, caché, retención y escalado. Evaluar NEON, AVX-512 y los prototipos Rattle con mejoras reproducibles. |
 
 FFmpeg podrá consumir componentes del framework en una integración posterior. Sus demultiplexores y códecs pertenecen a su propio proyecto.
+
+## Implementación escalar en Briz
+
+El workspace contiene `ulp-core`, con `Input`, `Span`, `Location` y `Limits`, y `ulp-json`, que depende del núcleo. JSON valida un único documento UTF-8 desde un slice. Una pila explícita mantiene el estado gramatical incluso con profundidades configuradas por encima del límite predeterminado de 256 contenedores.
+
+La cinta guarda el tipo, los offsets de inicio y fin y el índice de la siguiente entrada posterior al subárbol. Los offsets son de 32 bits y el parser valida el tamaño antes de estrecharlos. `parse` transfiere la cinta al documento. `Session::parse` la presta a cada documento y conserva la capacidad de la cinta y la pila para la llamada siguiente.
+
+`Value::pointer` recorre un documento ya validado. La consulta evita materializar subárboles y la decodificación de cadenas ocurre al pedirlas. El backend AVX2 y la entrada por bloques se incorporarán en fases posteriores.
