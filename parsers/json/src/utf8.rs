@@ -237,4 +237,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn mixed_unicode_matches_the_standard_validator_after_mutations() {
+        let input = "ASCII café 界 🚀 \u{0800} \u{10ffff}".repeat(12);
+        let scalar = Scanner::new(ScanBackend::Scalar);
+        let vector = Scanner::new(ScanBackend::Avx2);
+        let mut generator = 17u32;
+        for _ in 0..1024 {
+            generator = generator
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            let mut bytes = input.as_bytes().to_vec();
+            let position = (generator >> 8) as usize % bytes.len();
+            bytes[position] = generator as u8;
+            if generator & 1 != 0 {
+                bytes.truncate(position + 1);
+            }
+            assert_eq!(validate(&bytes, vector), validate(&bytes, scalar));
+        }
+    }
 }
