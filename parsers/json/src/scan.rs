@@ -4,7 +4,11 @@ use std::arch::x86_64::{
     _mm256_or_si256, _mm256_set1_epi8,
 };
 
-/// Selection of the JSON string scanner.
+#[cfg(target_arch = "x86_64")]
+use crate::index::BlockMasks;
+use crate::index::IndexState;
+
+/// Selection of the JSON lexical scanner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScanBackend {
     /// Select AVX2 when supported, otherwise use scalar.
@@ -57,6 +61,19 @@ impl Scanner {
             Self::Scalar(_) => ScanBackend::Scalar,
             #[cfg(target_arch = "x86_64")]
             Self::Avx2(_) => ScanBackend::Avx2,
+        }
+    }
+
+    // The parser has already checked that source offsets fit in u32.
+    pub(crate) fn build_index(self, bytes: &[u8], offsets: &mut Vec<u32>) {
+        offsets.clear();
+        match self {
+            Self::Scalar(_) => IndexState::default().append_scalar(bytes, 0, offsets),
+            #[cfg(target_arch = "x86_64")]
+            Self::Avx2(_) => {
+                // SAFETY: This variant contains a token constructed after detecting AVX2.
+                unsafe { avx2_index(bytes, offsets) };
+            }
         }
     }
 }
@@ -117,4 +134,40 @@ unsafe fn avx2_prefix(bytes: &[u8]) -> usize {
     }
     let tail = chunks.remainder();
     bytes.len() - tail.len() + Scalar.prefix(tail)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_index(bytes: &[u8], offsets: &mut Vec<u32>) {
+    let mut state = IndexState::default();
+    let mut chunks = bytes.chunks_exact(32);
+    // SAFETY: The caller checked AVX2 and unaligned loads only read full chunks.
+    unsafe {
+        for (index, chunk) in chunks.by_ref().enumerate() {
+            let block = _mm256_loadu_si256(chunk.as_ptr().cast::<__m256i>());
+            let mask = |byte: u8| {
+                _mm256_movemask_epi8(_mm256_cmpeq_epi8(block, _mm256_set1_epi8(byte as i8))) as u32
+            };
+            let max_control = _mm256_set1_epi8(0x1f);
+            let controls = _mm256_cmpeq_epi8(_mm256_max_epu8(block, max_control), max_control);
+            state.append_block(
+                BlockMasks {
+                    quotes: mask(b'"'),
+                    backslashes: mask(b'\\'),
+                    punctuation: mask(b'{')
+                        | mask(b'}')
+                        | mask(b'[')
+                        | mask(b']')
+                        | mask(b',')
+                        | mask(b':'),
+                    whitespace: mask(b' ') | mask(b'\r') | mask(b'\n') | mask(b'\t'),
+                    controls: _mm256_movemask_epi8(controls) as u32,
+                },
+                index * 32,
+                offsets,
+            );
+        }
+    }
+    let tail = chunks.remainder();
+    state.append_scalar(tail, bytes.len() - tail.len(), offsets);
 }

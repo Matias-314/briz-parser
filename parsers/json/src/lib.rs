@@ -1,6 +1,7 @@
 //! Validating JSON parser with a compact tape and borrowed source spans.
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
+mod index;
 mod parser;
 #[allow(unsafe_code)]
 mod scan;
@@ -18,6 +19,14 @@ pub struct Options {
     pub limits: Limits,
     /// Accept one UTF-8 BOM at byte zero. Spans still include its offset.
     pub allow_bom: bool,
+}
+
+/// Whether to scan a document directly or build a reusable structural index first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParseMode {
+    #[default]
+    Direct,
+    Indexed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,9 +102,11 @@ impl<'input> Document<'input, '_> {
     }
 }
 
-/// Reuses the tape and parser stack allocations across documents.
+/// Reuses the tape, parser stack and optional index allocations across documents.
 pub struct Session {
     scanner: scan::Scanner,
+    mode: ParseMode,
+    offsets: Vec<u32>,
     tape: Vec<value::Entry>,
     frames: Vec<parser::Frame>,
 }
@@ -108,8 +119,14 @@ impl Default for Session {
 
 impl Session {
     pub fn with_backend(backend: ScanBackend) -> Self {
+        Self::with_mode(backend, ParseMode::Direct)
+    }
+
+    pub fn with_mode(backend: ScanBackend, mode: ParseMode) -> Self {
         Self {
             scanner: scan::Scanner::new(backend),
+            mode,
+            offsets: Vec::new(),
             tape: Vec::new(),
             frames: Vec::new(),
         }
@@ -147,7 +164,17 @@ pub fn parse_with_backend(
     options: Options,
     backend: ScanBackend,
 ) -> Result<Document<'_, 'static>, Error> {
-    let mut session = Session::with_backend(backend);
+    parse_with_mode(bytes, options, backend, ParseMode::Direct)
+}
+
+/// Parses and validates the full document using the selected scanning strategy.
+pub fn parse_with_mode(
+    bytes: &[u8],
+    options: Options,
+    backend: ScanBackend,
+    mode: ParseMode,
+) -> Result<Document<'_, 'static>, Error> {
+    let mut session = Session::with_mode(backend, mode);
     let source = parser::parse_into(bytes, options, &mut session)?;
     Ok(Document {
         source,

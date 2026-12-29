@@ -1,14 +1,26 @@
 use std::{borrow::Cow, fs, path::PathBuf};
 use ulp_core::{Limits, Location, Span};
 use ulp_json::{
-    parse, parse_with_options, ErrorKind, Kind, Options, PointerError, ScanBackend, Session,
+    parse, parse_with_options, Document, Error, ErrorKind, Kind, Options, ParseMode, PointerError,
+    ScanBackend, Session,
 };
 
 fn assert_same_backends(bytes: &[u8]) {
     let mut scalar = Session::with_backend(ScanBackend::Scalar);
+    let expected = scalar.parse(bytes, Options::default());
     let mut avx2 = Session::with_backend(ScanBackend::Avx2);
-    let scalar = scalar.parse(bytes, Options::default());
-    let avx2 = avx2.parse(bytes, Options::default());
+    assert_same_result(bytes, &expected, &avx2.parse(bytes, Options::default()));
+    for backend in [ScanBackend::Scalar, ScanBackend::Avx2] {
+        let mut indexed = Session::with_mode(backend, ParseMode::Indexed);
+        assert_same_result(bytes, &expected, &indexed.parse(bytes, Options::default()));
+    }
+}
+
+fn assert_same_result(
+    bytes: &[u8],
+    scalar: &Result<Document<'_, '_>, Error>,
+    avx2: &Result<Document<'_, '_>, Error>,
+) {
     match (scalar, avx2) {
         (Err(scalar), Err(avx2)) => assert_eq!(scalar, avx2, "{bytes:?}"),
         (Ok(scalar), Ok(avx2)) => {
@@ -44,6 +56,36 @@ fn assert_same_backends(bytes: &[u8]) {
 }
 
 #[test]
+fn indexed_sessions_preserve_options_and_recover_from_errors() {
+    let options = Options {
+        limits: Limits {
+            max_bytes: 128,
+            max_depth: 1,
+        },
+        allow_bom: true,
+    };
+    let mut direct = Session::default();
+    let mut indexed = Session::with_mode(ScanBackend::Auto, ParseMode::Indexed);
+    for bytes in [
+        b"\xef\xbb\xbf [1,   truex]" as &[u8],
+        b"\xef\xbb\xbf[1,   true]",
+        b"[1,    [2]]",
+        b"[1,    \x0b2]",
+        b"truefalse ",
+        b"  1  2",
+        b"\"a\\u0000\": {}",
+        b"{}",
+        &[b'x'; 129],
+    ] {
+        assert_same_result(
+            bytes,
+            &direct.parse(bytes, options),
+            &indexed.parse(bytes, options),
+        );
+    }
+}
+
+#[test]
 fn dispatch_selects_supported_backend() {
     let expected = if ScanBackend::Avx2.is_available() {
         ScanBackend::Avx2
@@ -57,6 +99,10 @@ fn dispatch_selects_supported_backend() {
         Err(_) => {}
     }
     assert_eq!(Session::default().active_backend(), expected);
+    assert_eq!(
+        Session::with_mode(ScanBackend::Avx2, ParseMode::Indexed).active_backend(),
+        expected
+    );
     assert_eq!(
         Session::with_backend(ScanBackend::Avx2).active_backend(),
         expected

@@ -1,9 +1,10 @@
 use ulp_core::{Input, Span};
 
+use crate::index::{is_whitespace, IndexCursor};
 use crate::scan::{Scanner, StringScanner};
 use crate::strings::read_escape;
 use crate::value::{Entry, Tag};
-use crate::{Error, ErrorKind, Options, Session};
+use crate::{Error, ErrorKind, Options, ParseMode, Session};
 
 #[derive(Clone, Copy)]
 enum State {
@@ -18,9 +19,10 @@ pub(crate) struct Frame {
     state: State,
 }
 
-struct Parser<'input, 'session, S> {
+struct Parser<'input, 'storage, S> {
     input: Input<'input>,
-    session: &'session mut Session,
+    tape: &'storage mut Vec<Entry>,
+    frames: &'storage mut Vec<Frame>,
     max_depth: usize,
     scanner: S,
 }
@@ -49,23 +51,41 @@ pub(crate) fn parse_into<'input>(
                 .map_or(bytes.len(), |len| error.valid_up_to() + len),
         ),
     })?;
-    match session.scanner {
-        Scanner::Scalar(scanner) => parse_document(bytes, options, session, scanner)?,
+    let tape = &mut session.tape;
+    let frames = &mut session.frames;
+    match (session.mode, session.scanner) {
+        (ParseMode::Indexed, scanner) => {
+            scanner.build_index(bytes, &mut session.offsets);
+            parse_document(
+                bytes,
+                options,
+                tape,
+                frames,
+                IndexCursor::new(&session.offsets),
+            )?;
+        }
+        (ParseMode::Direct, Scanner::Scalar(scanner)) => {
+            parse_document(bytes, options, tape, frames, scanner)?;
+        }
         #[cfg(target_arch = "x86_64")]
-        Scanner::Avx2(scanner) => parse_document(bytes, options, session, scanner)?,
+        (ParseMode::Direct, Scanner::Avx2(scanner)) => {
+            parse_document(bytes, options, tape, frames, scanner)?;
+        }
     }
     Ok(source)
 }
 
-fn parse_document<S: StringScanner>(
+fn parse_document<S: Lexical>(
     bytes: &[u8],
     options: Options,
-    session: &mut Session,
+    tape: &mut Vec<Entry>,
+    frames: &mut Vec<Frame>,
     scanner: S,
 ) -> Result<(), Error> {
     let mut parser = Parser {
         input: Input::new(bytes),
-        session,
+        tape,
+        frames,
         max_depth: options.limits.max_depth,
         scanner,
     };
@@ -76,13 +96,13 @@ fn parse_document<S: StringScanner>(
         });
     }
     parser.value()?;
-    while let Some(frame) = parser.session.frames.last() {
+    while let Some(frame) = parser.frames.last() {
         let state = frame.state;
         parser.whitespace();
         match state {
             State::ArrayFirst => {
                 if !parser.close(b']') {
-                    parser.session.frames.last_mut().unwrap().state = State::ArrayNext;
+                    parser.frames.last_mut().unwrap().state = State::ArrayNext;
                     parser.value()?;
                 }
             }
@@ -94,7 +114,7 @@ fn parse_document<S: StringScanner>(
             }
             State::ObjectFirst => {
                 if !parser.close(b'}') {
-                    parser.session.frames.last_mut().unwrap().state = State::ObjectNext;
+                    parser.frames.last_mut().unwrap().state = State::ObjectNext;
                     parser.member()?;
                 }
             }
@@ -113,10 +133,38 @@ fn parse_document<S: StringScanner>(
     Ok(())
 }
 
-impl<S: StringScanner> Parser<'_, '_, S> {
+trait Lexical {
+    fn whitespace(&mut self, input: &mut Input<'_>);
+    fn string_run(&mut self, input: &mut Input<'_>);
+}
+
+impl<S: StringScanner> Lexical for S {
+    fn whitespace(&mut self, input: &mut Input<'_>) {
+        input.take_while(is_whitespace);
+    }
+
+    fn string_run(&mut self, input: &mut Input<'_>) {
+        input.take_prefix(|bytes| self.prefix(bytes));
+    }
+}
+
+impl Lexical for IndexCursor<'_> {
+    fn whitespace(&mut self, input: &mut Input<'_>) {
+        // A malformed atom can stop mid-run, so inspect the current byte first.
+        if input.peek().is_some_and(is_whitespace) {
+            self.string_run(input);
+        }
+    }
+
+    fn string_run(&mut self, input: &mut Input<'_>) {
+        let position = input.position();
+        input.take_prefix(|bytes| self.prefix(position, bytes.len()));
+    }
+}
+
+impl<S: Lexical> Parser<'_, '_, S> {
     fn whitespace(&mut self) {
-        self.input
-            .take_while(|byte| matches!(byte, b' ' | b'\r' | b'\n' | b'\t'));
+        self.scanner.whitespace(&mut self.input);
     }
 
     fn at(&self, kind: ErrorKind) -> Error {
@@ -145,9 +193,9 @@ impl<S: StringScanner> Parser<'_, '_, S> {
     }
 
     fn push(&mut self, tag: Tag, start: usize) -> usize {
-        let index = self.session.tape.len();
+        let index = self.tape.len();
         // Each tape entry owns at least one unique input byte.
-        self.session.tape.push(Entry {
+        self.tape.push(Entry {
             tag,
             start: start as u32,
             end: self.input.position() as u32,
@@ -157,13 +205,13 @@ impl<S: StringScanner> Parser<'_, '_, S> {
     }
 
     fn open(&mut self, tag: Tag, state: State) -> Result<(), Error> {
-        if self.session.frames.len() >= self.max_depth {
+        if self.frames.len() >= self.max_depth {
             return Err(self.at(ErrorKind::DepthLimit));
         }
         let start = self.input.position();
         self.input.advance();
         let index = self.push(tag, start);
-        self.session.frames.push(Frame { index, state });
+        self.frames.push(Frame { index, state });
         Ok(())
     }
 
@@ -171,9 +219,9 @@ impl<S: StringScanner> Parser<'_, '_, S> {
         if !self.input.consume(delimiter) {
             return false;
         }
-        let frame = self.session.frames.pop().unwrap();
-        let next = self.session.tape.len() as u32;
-        let entry = &mut self.session.tape[frame.index];
+        let frame = self.frames.pop().unwrap();
+        let next = self.tape.len() as u32;
+        let entry = &mut self.tape[frame.index];
         entry.end = self.input.position() as u32;
         entry.next = next;
         true
@@ -220,7 +268,7 @@ impl<S: StringScanner> Parser<'_, '_, S> {
         self.expect(b'"')?;
         let mut tag = Tag::String;
         loop {
-            self.input.take_prefix(|bytes| self.scanner.prefix(bytes));
+            self.scanner.string_run(&mut self.input);
             match self.input.peek() {
                 Some(b'"') => {
                     self.input.advance();
