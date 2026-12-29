@@ -1,18 +1,40 @@
-/// Candidate byte offsets in source order. Grammar and errors stay in the parser.
+/// A nonempty block of candidate positions in a 32-byte input range.
+#[derive(Clone, Copy)]
+pub(crate) struct CandidateBlock {
+    start: u32,
+    marks: u32,
+}
+
+impl CandidateBlock {
+    fn append(blocks: &mut Vec<Self>, start: usize, marks: u32) {
+        if marks != 0 {
+            blocks.push(Self {
+                start: start as u32,
+                marks,
+            });
+        }
+    }
+}
+
+/// Candidate blocks in source order. Grammar and errors stay in the parser.
 pub(crate) struct IndexCursor<'index> {
-    remaining: &'index [u32],
+    remaining: &'index [CandidateBlock],
 }
 
 impl<'index> IndexCursor<'index> {
-    pub(crate) fn new(offsets: &'index [u32]) -> Self {
-        Self { remaining: offsets }
+    pub(crate) fn new(blocks: &'index [CandidateBlock]) -> Self {
+        Self { remaining: blocks }
     }
 
     pub(crate) fn prefix(&mut self, position: usize, remaining_bytes: usize) -> usize {
-        while let Some((&offset, rest)) = self.remaining.split_first() {
-            let offset = offset as usize;
-            if offset >= position {
-                return offset - position;
+        while let Some((&block, rest)) = self.remaining.split_first() {
+            let start = block.start as usize;
+            let skip = position.saturating_sub(start);
+            if skip < 32 {
+                let suffix = block.marks >> skip;
+                if suffix != 0 {
+                    return start + skip + suffix.trailing_zeros() as usize - position;
+                }
             }
             self.remaining = rest;
         }
@@ -24,6 +46,10 @@ pub(crate) fn is_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\r' | b'\n' | b'\t')
 }
 
+pub(crate) fn is_plain_string_byte(byte: u8) -> bool {
+    byte >= 0x20 && !matches!(byte, b'"' | b'\\')
+}
+
 #[derive(Default)]
 pub(crate) struct IndexState {
     in_string: bool,
@@ -32,8 +58,29 @@ pub(crate) struct IndexState {
 }
 
 impl IndexState {
-    pub(crate) fn append_scalar(&mut self, bytes: &[u8], base: usize, offsets: &mut Vec<u32>) {
-        for (index, &byte) in bytes.iter().enumerate() {
+    pub(crate) fn append_scalar(
+        &mut self,
+        bytes: &[u8],
+        base: usize,
+        blocks: &mut Vec<CandidateBlock>,
+    ) {
+        for (index, chunk) in bytes.chunks(32).enumerate() {
+            CandidateBlock::append(blocks, base + index * 32, self.scalar_marks(chunk));
+        }
+    }
+
+    fn scalar_marks(&mut self, bytes: &[u8]) -> u32 {
+        let mut marks = 0;
+        let mut index = 0;
+        while let Some(&byte) = bytes.get(index) {
+            if self.in_string && is_plain_string_byte(byte) {
+                self.escaped = false;
+                index += 1 + bytes[index + 1..]
+                    .iter()
+                    .take_while(|&&byte| is_plain_string_byte(byte))
+                    .count();
+                continue;
+            }
             let mark = if self.in_string {
                 if self.escaped {
                     self.escaped = false;
@@ -64,9 +111,11 @@ impl IndexState {
                 }
             };
             if mark {
-                offsets.push((base + index) as u32);
+                marks |= 1 << index;
             }
+            index += 1;
         }
+        marks
     }
 }
 
@@ -81,6 +130,15 @@ pub(crate) struct BlockMasks {
 
 #[cfg(target_arch = "x86_64")]
 impl IndexState {
+    pub(crate) fn skip_plain_string_block(&mut self) -> bool {
+        if self.in_string {
+            // A full block of ordinary bytes consumes any pending backslash.
+            self.escaped = false;
+            return true;
+        }
+        false
+    }
+
     fn unescaped_quotes(&mut self, quotes: u32, backslashes: u32) -> u32 {
         if backslashes == 0 {
             return quotes & !u32::from(std::mem::take(&mut self.escaped));
@@ -109,7 +167,12 @@ impl IndexState {
         real_quotes
     }
 
-    pub(crate) fn append_block(&mut self, masks: BlockMasks, base: usize, offsets: &mut Vec<u32>) {
+    pub(crate) fn append_block(
+        &mut self,
+        masks: BlockMasks,
+        base: usize,
+        blocks: &mut Vec<CandidateBlock>,
+    ) {
         let quotes = self.unescaped_quotes(masks.quotes, masks.backslashes);
         // The inclusive prefix XOR toggles after each real quote.
         let mut inside = quotes;
@@ -126,25 +189,56 @@ impl IndexState {
         let starts = atoms & !((atoms << 1) | u32::from(self.in_atom));
         self.in_atom = atoms >> 31 != 0;
 
-        let mut marks = quotes
+        let marks = quotes
             | (outside & masks.punctuation)
             | starts
             | (inside & (masks.backslashes | masks.controls));
-        while marks != 0 {
-            offsets.push((base + marks.trailing_zeros() as usize) as u32);
-            marks &= marks - 1;
-        }
+        CandidateBlock::append(blocks, base, marks);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{CandidateBlock, IndexCursor};
     use crate::scan::{ScanBackend, Scanner};
 
     fn offsets(bytes: &[u8], backend: ScanBackend) -> Vec<u32> {
-        let mut offsets = Vec::new();
-        Scanner::new(backend).build_index(bytes, &mut offsets);
-        offsets
+        let mut blocks = Vec::new();
+        Scanner::new(backend).build_index(bytes, &mut blocks);
+        blocks
+            .into_iter()
+            .flat_map(|block| {
+                (0..32).filter_map(move |bit| {
+                    (block.marks & (1 << bit) != 0).then_some(block.start + bit)
+                })
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cursor_keeps_later_marks_in_a_block_and_skips_empty_blocks() {
+        let blocks = [
+            CandidateBlock {
+                start: 0,
+                marks: 1 | (1 << 31),
+            },
+            CandidateBlock {
+                start: 64,
+                marks: (1 << 1) | (1 << 31),
+            },
+        ];
+        let mut cursor = IndexCursor::new(&blocks);
+        for (position, expected) in [
+            (0, 0),
+            (1, 30),
+            (31, 0),
+            (32, 33),
+            (65, 0),
+            (66, 29),
+            (96, 16),
+        ] {
+            assert_eq!(cursor.prefix(position, 112 - position), expected);
+        }
     }
 
     #[test]
@@ -174,6 +268,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn full_plain_block_consumes_a_pending_escape() {
+        let bytes = format!("\"{}\\{}\",true", "x".repeat(30), "y".repeat(32));
+        let expected = [0, 31, 64, 65, 66];
+        assert_eq!(offsets(bytes.as_bytes(), ScanBackend::Scalar), expected);
+        assert_eq!(offsets(bytes.as_bytes(), ScanBackend::Avx2), expected);
     }
 
     #[test]

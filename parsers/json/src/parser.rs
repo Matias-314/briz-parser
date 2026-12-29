@@ -55,13 +55,13 @@ pub(crate) fn parse_into<'input>(
     let frames = &mut session.frames;
     match (session.mode, session.scanner) {
         (ParseMode::Indexed, scanner) => {
-            scanner.build_index(bytes, &mut session.offsets);
+            scanner.build_index(bytes, &mut session.index);
             parse_document(
                 bytes,
                 options,
                 tape,
                 frames,
-                IndexCursor::new(&session.offsets),
+                IndexCursor::new(&session.index),
             )?;
         }
         (ParseMode::Direct, Scanner::Scalar(scanner)) => {

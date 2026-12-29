@@ -6,7 +6,7 @@ use std::arch::x86_64::{
 
 #[cfg(target_arch = "x86_64")]
 use crate::index::BlockMasks;
-use crate::index::IndexState;
+use crate::index::{is_plain_string_byte, CandidateBlock, IndexState};
 
 /// Selection of the JSON lexical scanner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,14 +65,14 @@ impl Scanner {
     }
 
     // The parser has already checked that source offsets fit in u32.
-    pub(crate) fn build_index(self, bytes: &[u8], offsets: &mut Vec<u32>) {
-        offsets.clear();
+    pub(crate) fn build_index(self, bytes: &[u8], blocks: &mut Vec<CandidateBlock>) {
+        blocks.clear();
         match self {
-            Self::Scalar(_) => IndexState::default().append_scalar(bytes, 0, offsets),
+            Self::Scalar(_) => IndexState::default().append_scalar(bytes, 0, blocks),
             #[cfg(target_arch = "x86_64")]
             Self::Avx2(_) => {
                 // SAFETY: This variant contains a token constructed after detecting AVX2.
-                unsafe { avx2_index(bytes, offsets) };
+                unsafe { avx2_index(bytes, blocks) };
             }
         }
     }
@@ -90,7 +90,7 @@ impl StringScanner for Scalar {
     fn prefix(self, bytes: &[u8]) -> usize {
         bytes
             .iter()
-            .take_while(|&&byte| byte >= 0x20 && !matches!(byte, b'"' | b'\\'))
+            .take_while(|&&byte| is_plain_string_byte(byte))
             .count()
     }
 }
@@ -138,7 +138,7 @@ unsafe fn avx2_prefix(bytes: &[u8]) -> usize {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn avx2_index(bytes: &[u8], offsets: &mut Vec<u32>) {
+unsafe fn avx2_index(bytes: &[u8], blocks: &mut Vec<CandidateBlock>) {
     let mut state = IndexState::default();
     let mut chunks = bytes.chunks_exact(32);
     // SAFETY: The caller checked AVX2 and unaligned loads only read full chunks.
@@ -149,11 +149,19 @@ unsafe fn avx2_index(bytes: &[u8], offsets: &mut Vec<u32>) {
                 _mm256_movemask_epi8(_mm256_cmpeq_epi8(block, _mm256_set1_epi8(byte as i8))) as u32
             };
             let max_control = _mm256_set1_epi8(0x1f);
-            let controls = _mm256_cmpeq_epi8(_mm256_max_epu8(block, max_control), max_control);
+            let controls = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+                _mm256_max_epu8(block, max_control),
+                max_control,
+            )) as u32;
+            let quotes = mask(b'"');
+            let backslashes = mask(b'\\');
+            if (quotes | backslashes | controls) == 0 && state.skip_plain_string_block() {
+                continue;
+            }
             state.append_block(
                 BlockMasks {
-                    quotes: mask(b'"'),
-                    backslashes: mask(b'\\'),
+                    quotes,
+                    backslashes,
                     punctuation: mask(b'{')
                         | mask(b'}')
                         | mask(b'[')
@@ -161,13 +169,13 @@ unsafe fn avx2_index(bytes: &[u8], offsets: &mut Vec<u32>) {
                         | mask(b',')
                         | mask(b':'),
                     whitespace: mask(b' ') | mask(b'\r') | mask(b'\n') | mask(b'\t'),
-                    controls: _mm256_movemask_epi8(controls) as u32,
+                    controls,
                 },
                 index * 32,
-                offsets,
+                blocks,
             );
         }
     }
     let tail = chunks.remainder();
-    state.append_scalar(tail, bytes.len() - tail.len(), offsets);
+    state.append_scalar(tail, bytes.len() - tail.len(), blocks);
 }

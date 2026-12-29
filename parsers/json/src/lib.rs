@@ -106,7 +106,7 @@ impl<'input> Document<'input, '_> {
 pub struct Session {
     scanner: scan::Scanner,
     mode: ParseMode,
-    offsets: Vec<u32>,
+    index: Vec<index::CandidateBlock>,
     tape: Vec<value::Entry>,
     frames: Vec<parser::Frame>,
 }
@@ -126,7 +126,7 @@ impl Session {
         Self {
             scanner: scan::Scanner::new(backend),
             mode,
-            offsets: Vec::new(),
+            index: Vec::new(),
             tape: Vec::new(),
             frames: Vec::new(),
         }
