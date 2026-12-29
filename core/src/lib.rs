@@ -98,12 +98,13 @@ impl<'a> Input<'a> {
     }
 
     pub fn take_while(&mut self, predicate: impl Fn(u8) -> bool) -> Span {
+        self.take_prefix(|bytes| bytes.iter().take_while(|&&byte| predicate(byte)).count())
+    }
+
+    /// Advances by a scanner's prefix length, which must fit the remaining input.
+    pub fn take_prefix(&mut self, scan: impl FnOnce(&[u8]) -> usize) -> Span {
         let start = self.position;
-        let len = self
-            .remaining
-            .iter()
-            .take_while(|&&byte| predicate(byte))
-            .count();
+        let len = scan(self.remaining);
         self.remaining = &self.remaining[len..];
         self.position += len;
         Span::new(start, self.position)

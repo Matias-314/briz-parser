@@ -1,13 +1,16 @@
-//! Validating scalar JSON parser with a compact tape and borrowed source spans.
-#![forbid(unsafe_code)]
+//! Validating JSON parser with a compact tape and borrowed source spans.
+#![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod parser;
+#[allow(unsafe_code)]
+mod scan;
 mod strings;
 mod value;
 
 use std::{borrow::Cow, fmt};
 use ulp_core::{Limits, Location, Span};
 
+pub use scan::ScanBackend;
 pub use value::{Kind, PointerError, Value};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -91,13 +94,32 @@ impl<'input> Document<'input, '_> {
 }
 
 /// Reuses the tape and parser stack allocations across documents.
-#[derive(Default)]
 pub struct Session {
+    scanner: scan::Scanner,
     tape: Vec<value::Entry>,
     frames: Vec<parser::Frame>,
 }
 
+impl Default for Session {
+    fn default() -> Self {
+        Self::with_backend(ScanBackend::Auto)
+    }
+}
+
 impl Session {
+    pub fn with_backend(backend: ScanBackend) -> Self {
+        Self {
+            scanner: scan::Scanner::new(backend),
+            tape: Vec::new(),
+            frames: Vec::new(),
+        }
+    }
+
+    /// Returns the resolved backend, either scalar or AVX2.
+    pub fn active_backend(&self) -> ScanBackend {
+        self.scanner.backend()
+    }
+
     /// The result borrows the session until its last use.
     pub fn parse<'input, 'storage>(
         &'storage mut self,
@@ -117,7 +139,15 @@ pub fn parse(bytes: &[u8]) -> Result<Document<'_, 'static>, Error> {
 }
 
 pub fn parse_with_options(bytes: &[u8], options: Options) -> Result<Document<'_, 'static>, Error> {
-    let mut session = Session::default();
+    parse_with_backend(bytes, options, ScanBackend::Auto)
+}
+
+pub fn parse_with_backend(
+    bytes: &[u8],
+    options: Options,
+    backend: ScanBackend,
+) -> Result<Document<'_, 'static>, Error> {
+    let mut session = Session::with_backend(backend);
     let source = parser::parse_into(bytes, options, &mut session)?;
     Ok(Document {
         source,

@@ -1,6 +1,95 @@
 use std::{borrow::Cow, fs, path::PathBuf};
 use ulp_core::{Limits, Location, Span};
-use ulp_json::{parse, parse_with_options, ErrorKind, Kind, Options, PointerError, Session};
+use ulp_json::{
+    parse, parse_with_options, ErrorKind, Kind, Options, PointerError, ScanBackend, Session,
+};
+
+fn assert_same_backends(bytes: &[u8]) {
+    let mut scalar = Session::with_backend(ScanBackend::Scalar);
+    let mut avx2 = Session::with_backend(ScanBackend::Avx2);
+    let scalar = scalar.parse(bytes, Options::default());
+    let avx2 = avx2.parse(bytes, Options::default());
+    match (scalar, avx2) {
+        (Err(scalar), Err(avx2)) => assert_eq!(scalar, avx2, "{bytes:?}"),
+        (Ok(scalar), Ok(avx2)) => {
+            let mut values = vec![(scalar.root(), avx2.root())];
+            while let Some((scalar, avx2)) = values.pop() {
+                assert_eq!(scalar.kind(), avx2.kind());
+                assert_eq!(scalar.span(), avx2.span());
+                assert_eq!(scalar.raw(), avx2.raw());
+                match scalar.kind() {
+                    Kind::Array => {
+                        let scalar: Vec<_> = scalar.elements().unwrap().collect();
+                        let avx2: Vec<_> = avx2.elements().unwrap().collect();
+                        assert_eq!(scalar.len(), avx2.len());
+                        values.extend(scalar.into_iter().zip(avx2));
+                    }
+                    Kind::Object => {
+                        let scalar: Vec<_> = scalar.members().unwrap().collect();
+                        let avx2: Vec<_> = avx2.members().unwrap().collect();
+                        assert_eq!(scalar.len(), avx2.len());
+                        for ((scalar_key, scalar), (avx2_key, avx2)) in scalar.into_iter().zip(avx2)
+                        {
+                            assert_eq!(scalar_key, avx2_key);
+                            values.push((scalar, avx2));
+                        }
+                    }
+                    Kind::String => assert_eq!(scalar.as_str(), avx2.as_str()),
+                    _ => {}
+                }
+            }
+        }
+        (scalar, avx2) => panic!("backend mismatch: scalar {scalar:?}, AVX2 {avx2:?}"),
+    }
+}
+
+#[test]
+fn dispatch_selects_supported_backend() {
+    let expected = if ScanBackend::Avx2.is_available() {
+        ScanBackend::Avx2
+    } else {
+        ScanBackend::Scalar
+    };
+    match std::env::var("BRIZ_EXPECT_BACKEND").as_deref() {
+        Ok("avx2") => assert_eq!(expected, ScanBackend::Avx2, "AVX2 is required on this host"),
+        Ok("scalar") => assert_eq!(expected, ScanBackend::Scalar, "AVX2 must be unavailable"),
+        Ok(other) => panic!("unrecognized BRIZ_EXPECT_BACKEND: {other}"),
+        Err(_) => {}
+    }
+    assert_eq!(Session::default().active_backend(), expected);
+    assert_eq!(
+        Session::with_backend(ScanBackend::Avx2).active_backend(),
+        expected
+    );
+    assert_eq!(
+        Session::with_backend(ScanBackend::Scalar).active_backend(),
+        ScanBackend::Scalar
+    );
+}
+
+#[test]
+fn string_scanners_agree_across_lanes_and_tails() {
+    for offset in 0..32 {
+        for length in 0..96 {
+            let prefix = format!("{}[\"{}", " ".repeat(offset), "x".repeat(length));
+            for (suffix, valid) in [
+                (r#""]"#, true),
+                (r#"\\"tail"]"#, false),
+                (r#"\"tail"]"#, true),
+                (r#"\\\\"]"#, true),
+                (r#"\uD83D\uDE80é"]"#, true),
+                (r#"\uD83D"]"#, false),
+                ("é界🚀\"]", true),
+                ("\u{1f}\"]", false),
+                ("", false),
+            ] {
+                let input = format!("{prefix}{suffix}");
+                assert_eq!(parse(input.as_bytes()).is_ok(), valid, "{input:?}");
+                assert_same_backends(input.as_bytes());
+            }
+        }
+    }
+}
 
 #[test]
 fn parses_scalars_containers_and_nested_siblings() {
@@ -211,6 +300,7 @@ fn json_test_suite() {
         let name = fixture.file_name();
         let name = name.to_str().unwrap();
         let bytes = fs::read(fixture.path()).unwrap();
+        assert_same_backends(&bytes);
         let result = parse(&bytes);
         if name.starts_with("y_") {
             counts[0] += 1;

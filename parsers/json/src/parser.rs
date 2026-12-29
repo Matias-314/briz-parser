@@ -1,5 +1,6 @@
 use ulp_core::{Input, Span};
 
+use crate::scan::{Scanner, StringScanner};
 use crate::strings::read_escape;
 use crate::value::{Entry, Tag};
 use crate::{Error, ErrorKind, Options, Session};
@@ -17,10 +18,11 @@ pub(crate) struct Frame {
     state: State,
 }
 
-struct Parser<'input, 'session> {
+struct Parser<'input, 'session, S> {
     input: Input<'input>,
     session: &'session mut Session,
     max_depth: usize,
+    scanner: S,
 }
 
 pub(crate) fn parse_into<'input>(
@@ -47,10 +49,25 @@ pub(crate) fn parse_into<'input>(
                 .map_or(bytes.len(), |len| error.valid_up_to() + len),
         ),
     })?;
+    match session.scanner {
+        Scanner::Scalar(scanner) => parse_document(bytes, options, session, scanner)?,
+        #[cfg(target_arch = "x86_64")]
+        Scanner::Avx2(scanner) => parse_document(bytes, options, session, scanner)?,
+    }
+    Ok(source)
+}
+
+fn parse_document<S: StringScanner>(
+    bytes: &[u8],
+    options: Options,
+    session: &mut Session,
+    scanner: S,
+) -> Result<(), Error> {
     let mut parser = Parser {
         input: Input::new(bytes),
         session,
         max_depth: options.limits.max_depth,
+        scanner,
     };
     if parser.input.consume_prefix(b"\xef\xbb\xbf") && !options.allow_bom {
         return Err(Error {
@@ -93,10 +110,10 @@ pub(crate) fn parse_into<'input>(
     if parser.input.peek().is_some() {
         return Err(parser.at(ErrorKind::TrailingContent));
     }
-    Ok(source)
+    Ok(())
 }
 
-impl Parser<'_, '_> {
+impl<S: StringScanner> Parser<'_, '_, S> {
     fn whitespace(&mut self) {
         self.input
             .take_while(|byte| matches!(byte, b' ' | b'\r' | b'\n' | b'\t'));
@@ -203,8 +220,7 @@ impl Parser<'_, '_> {
         self.expect(b'"')?;
         let mut tag = Tag::String;
         loop {
-            self.input
-                .take_while(|byte| byte >= 0x20 && !matches!(byte, b'"' | b'\\'));
+            self.input.take_prefix(|bytes| self.scanner.prefix(bytes));
             match self.input.peek() {
                 Some(b'"') => {
                     self.input.advance();
