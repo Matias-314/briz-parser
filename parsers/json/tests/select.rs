@@ -12,7 +12,7 @@ fn check(bytes: &[u8], path: &str, options: Options) {
             .map_err(SelectError::Pointer),
         Err(error) => Err(SelectError::Json(error)),
     };
-    for backend in [ScanBackend::Scalar, ScanBackend::Avx2] {
+    for backend in [ScanBackend::Scalar, ScanBackend::Auto] {
         let actual = select_with_backend(bytes, path, options, backend);
         assert_eq!(actual, expected, "{backend:?} {path:?}: {bytes:?}");
         if let Ok(Some(raw)) = actual {

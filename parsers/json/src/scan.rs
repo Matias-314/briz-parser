@@ -8,15 +8,22 @@ use std::arch::x86_64::{
 use crate::index::BlockMasks;
 use crate::index::{is_plain_string_byte, CandidateBlock, IndexState};
 
+#[cfg(target_arch = "aarch64")]
+mod neon;
+#[cfg(target_arch = "aarch64")]
+use neon::Neon;
+
 /// Selection of the JSON lexical scanner.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScanBackend {
-    /// Select AVX2 when supported, otherwise use scalar.
+    /// Select the available native SIMD backend, otherwise use scalar.
     #[default]
     Auto,
     Scalar,
     /// Request AVX2, falling back to scalar when unsupported.
     Avx2,
+    /// Request NEON on AArch64, falling back to scalar when unsupported.
+    Neon,
 }
 
 impl ScanBackend {
@@ -34,6 +41,16 @@ impl ScanBackend {
                     false
                 }
             }
+            Self::Neon => {
+                #[cfg(target_arch = "aarch64")]
+                {
+                    std::arch::is_aarch64_feature_detected!("neon")
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    false
+                }
+            }
         }
     }
 }
@@ -43,15 +60,25 @@ pub(crate) enum Scanner {
     Scalar(Scalar),
     #[cfg(target_arch = "x86_64")]
     Avx2(Avx2),
+    #[cfg(target_arch = "aarch64")]
+    Neon(Neon),
 }
 
 impl Scanner {
     pub(crate) fn new(backend: ScanBackend) -> Self {
         #[cfg(target_arch = "x86_64")]
-        if backend != ScanBackend::Scalar && ScanBackend::Avx2.is_available() {
+        if matches!(backend, ScanBackend::Auto | ScanBackend::Avx2)
+            && ScanBackend::Avx2.is_available()
+        {
             return Self::Avx2(Avx2(()));
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        if matches!(backend, ScanBackend::Auto | ScanBackend::Neon)
+            && ScanBackend::Neon.is_available()
+        {
+            return Self::Neon(Neon(()));
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         let _ = backend;
         Self::Scalar(Scalar)
     }
@@ -61,6 +88,8 @@ impl Scanner {
             Self::Scalar(_) => ScanBackend::Scalar,
             #[cfg(target_arch = "x86_64")]
             Self::Avx2(_) => ScanBackend::Avx2,
+            #[cfg(target_arch = "aarch64")]
+            Self::Neon(_) => ScanBackend::Neon,
         }
     }
 
@@ -74,6 +103,8 @@ impl Scanner {
                 // SAFETY: This variant contains a token constructed after detecting AVX2.
                 unsafe { avx2_index(bytes, blocks) };
             }
+            #[cfg(target_arch = "aarch64")]
+            Self::Neon(scanner) => scanner.build_index(bytes, blocks),
         }
     }
 }

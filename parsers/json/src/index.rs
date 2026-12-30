@@ -119,7 +119,7 @@ impl IndexState {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub(crate) struct BlockMasks {
     pub quotes: u32,
     pub backslashes: u32,
@@ -128,7 +128,7 @@ pub(crate) struct BlockMasks {
     pub controls: u32,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 impl IndexState {
     pub(crate) fn skip_plain_string_block(&mut self) -> bool {
         if self.in_string {
@@ -245,7 +245,7 @@ mod tests {
     fn indexes_punctuation_atom_starts_and_string_stops() {
         let bytes = br#" ["x,[\"{}!", true, 1]"#;
         let expected = [1, 2, 6, 11, 12, 14, 18, 20, 21];
-        for backend in [ScanBackend::Scalar, ScanBackend::Avx2] {
+        for backend in [ScanBackend::Scalar, ScanBackend::Auto] {
             assert_eq!(offsets(bytes, backend), expected);
         }
     }
@@ -262,7 +262,7 @@ mod tests {
                     "9".repeat(97),
                 );
                 assert_eq!(
-                    offsets(bytes.as_bytes(), ScanBackend::Avx2),
+                    offsets(bytes.as_bytes(), ScanBackend::Auto),
                     offsets(bytes.as_bytes(), ScanBackend::Scalar),
                     "{bytes:?}"
                 );
@@ -275,7 +275,7 @@ mod tests {
         let bytes = format!("\"{}\\{}\",true", "x".repeat(30), "y".repeat(32));
         let expected = [0, 31, 64, 65, 66];
         assert_eq!(offsets(bytes.as_bytes(), ScanBackend::Scalar), expected);
-        assert_eq!(offsets(bytes.as_bytes(), ScanBackend::Avx2), expected);
+        assert_eq!(offsets(bytes.as_bytes(), ScanBackend::Auto), expected);
     }
 
     #[test]
@@ -290,7 +290,7 @@ mod tests {
                 })
                 .collect();
             assert_eq!(
-                offsets(&bytes, ScanBackend::Avx2),
+                offsets(&bytes, ScanBackend::Auto),
                 offsets(&bytes, ScanBackend::Scalar),
                 "{bytes:?}"
             );

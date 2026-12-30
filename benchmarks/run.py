@@ -124,7 +124,7 @@ def main():
         return
 
     rows = []
-    adapters = ("simdjson", "yyjson", "ulp-scalar", "ulp-avx2", "ulp-index-scalar", "ulp-index-avx2")
+    adapters = ("simdjson", "yyjson", "ulp-scalar", "ulp-simd", "ulp-index-scalar", "ulp-index-simd")
     for index, path in enumerate(datasets(simdjson)):
         digest = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
         first = adapters[index % len(adapters)]

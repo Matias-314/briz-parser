@@ -16,7 +16,7 @@
 
 using Clock = std::chrono::steady_clock;
 
-extern "C" bool ulp_benchmark_has_avx2();
+extern "C" std::uint8_t ulp_benchmark_simd_backend();
 extern "C" bool ulp_benchmark_parse_json(
     const char *input, std::size_t length, bool prefer_avx2, bool indexed);
 
@@ -137,14 +137,15 @@ int main(int argc, char **argv) {
             std::string implementation;
             bool (*parse)(const simdjson::padded_string &);
         };
-        const bool avx2 = ulp_benchmark_has_avx2();
+        const auto backend = ulp_benchmark_simd_backend();
+        const std::string simd = backend == 1 ? "avx2" : backend == 2 ? "neon" : "scalar-fallback";
         std::array<Adapter, 6> adapters{{
             {"simdjson", "simdjson", simdjson::get_active_implementation()->name(), parse_simdjson},
             {"yyjson", "yyjson", "default", parse_yyjson},
             {"ulp-scalar", "ulp-json", "scalar", parse_ulp<false>},
-            {"ulp-avx2", "ulp-json", avx2 ? "avx2" : "scalar-fallback", parse_ulp<true>},
+            {"ulp-simd", "ulp-json", simd, parse_ulp<true>},
             {"ulp-index-scalar", "ulp-json", "index-scalar", parse_ulp<false, true>},
-            {"ulp-index-avx2", "ulp-json", avx2 ? "index-avx2" : "index-scalar-fallback", parse_ulp<true, true>},
+            {"ulp-index-simd", "ulp-json", "index-" + simd, parse_ulp<true, true>},
         }};
         const auto first = std::find_if(adapters.begin(), adapters.end(), [&](const Adapter &adapter) {
             return adapter.id == first_parser;

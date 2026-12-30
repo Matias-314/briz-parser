@@ -149,6 +149,8 @@ pub(crate) fn parse_direct<O: Output>(
         Scanner::Scalar(scanner) => parse_document(bytes, options, output, frames, scanner),
         #[cfg(target_arch = "x86_64")]
         Scanner::Avx2(scanner) => parse_document(bytes, options, output, frames, scanner),
+        #[cfg(target_arch = "aarch64")]
+        Scanner::Neon(scanner) => parse_document(bytes, options, output, frames, scanner),
     }
 }
 

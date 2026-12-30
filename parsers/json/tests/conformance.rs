@@ -8,9 +8,9 @@ use ulp_json::{
 fn assert_same_backends(bytes: &[u8]) {
     let mut scalar = Session::with_backend(ScanBackend::Scalar);
     let expected = scalar.parse(bytes, Options::default());
-    let mut avx2 = Session::with_backend(ScanBackend::Avx2);
-    assert_same_result(bytes, &expected, &avx2.parse(bytes, Options::default()));
-    for backend in [ScanBackend::Scalar, ScanBackend::Avx2] {
+    let mut native = Session::with_backend(ScanBackend::Auto);
+    assert_same_result(bytes, &expected, &native.parse(bytes, Options::default()));
+    for backend in [ScanBackend::Scalar, ScanBackend::Auto] {
         let mut indexed = Session::with_mode(backend, ParseMode::Indexed);
         assert_same_result(bytes, &expected, &indexed.parse(bytes, Options::default()));
     }
@@ -51,7 +51,7 @@ fn assert_same_result(
                 }
             }
         }
-        (scalar, avx2) => panic!("backend mismatch: scalar {scalar:?}, AVX2 {avx2:?}"),
+        (scalar, native) => panic!("backend mismatch: scalar {scalar:?}, native {native:?}"),
     }
 }
 
@@ -89,24 +89,31 @@ fn indexed_sessions_preserve_options_and_recover_from_errors() {
 fn dispatch_selects_supported_backend() {
     let expected = if ScanBackend::Avx2.is_available() {
         ScanBackend::Avx2
+    } else if ScanBackend::Neon.is_available() {
+        ScanBackend::Neon
     } else {
         ScanBackend::Scalar
     };
     match std::env::var("BRIZ_EXPECT_BACKEND").as_deref() {
         Ok("avx2") => assert_eq!(expected, ScanBackend::Avx2, "AVX2 is required on this host"),
-        Ok("scalar") => assert_eq!(expected, ScanBackend::Scalar, "AVX2 must be unavailable"),
+        Ok("neon") => assert_eq!(expected, ScanBackend::Neon, "NEON is required on this host"),
+        Ok("scalar") => assert_eq!(expected, ScanBackend::Scalar, "SIMD must be unavailable"),
         Ok(other) => panic!("unrecognized BRIZ_EXPECT_BACKEND: {other}"),
         Err(_) => {}
     }
     assert_eq!(Session::default().active_backend(), expected);
-    assert_eq!(
-        Session::with_mode(ScanBackend::Avx2, ParseMode::Indexed).active_backend(),
-        expected
-    );
-    assert_eq!(
-        Session::with_backend(ScanBackend::Avx2).active_backend(),
-        expected
-    );
+    for backend in [ScanBackend::Avx2, ScanBackend::Neon] {
+        let expected = if backend.is_available() {
+            backend
+        } else {
+            ScanBackend::Scalar
+        };
+        assert_eq!(
+            Session::with_mode(backend, ParseMode::Indexed).active_backend(),
+            expected
+        );
+        assert_eq!(Session::with_backend(backend).active_backend(), expected);
+    }
     assert_eq!(
         Session::with_backend(ScanBackend::Scalar).active_backend(),
         ScanBackend::Scalar

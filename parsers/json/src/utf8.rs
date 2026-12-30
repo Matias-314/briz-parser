@@ -19,7 +19,12 @@ pub(crate) fn validate(bytes: &[u8], scanner: Scanner) -> Result<&str, Span> {
     } else {
         0
     };
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    let prefix = match scanner {
+        Scanner::Neon(scanner) => scanner.ascii_prefix(bytes),
+        Scanner::Scalar(_) => 0,
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let prefix = {
         let _ = scanner;
         0
@@ -166,7 +171,7 @@ mod tests {
     #[test]
     fn utf8_matches_rust_across_vector_boundaries() {
         let scalar = Scanner::new(ScanBackend::Scalar);
-        let vector = Scanner::new(ScanBackend::Avx2);
+        let vector = Scanner::new(ScanBackend::Auto);
         let alphabet = [
             0x21, 0x7f, 0x80, 0xbf, 0xc0, 0xc1, 0xc2, 0xdf, 0xe0, 0xed, 0xf0, 0xf4, 0xf5, 0xff,
         ];
@@ -193,7 +198,7 @@ mod tests {
     #[test]
     fn utf8_three_and_four_byte_sequences_cross_blocks() {
         let scalar = Scanner::new(ScanBackend::Scalar);
-        let vector = Scanner::new(ScanBackend::Avx2);
+        let vector = Scanner::new(ScanBackend::Auto);
         let sequences: &[&[u8]] = &[
             "界".as_bytes(),
             "🚀".as_bytes(),
@@ -242,7 +247,7 @@ mod tests {
     fn mixed_unicode_matches_the_standard_validator_after_mutations() {
         let input = "ASCII café 界 🚀 \u{0800} \u{10ffff}".repeat(12);
         let scalar = Scanner::new(ScanBackend::Scalar);
-        let vector = Scanner::new(ScanBackend::Avx2);
+        let vector = Scanner::new(ScanBackend::Auto);
         let mut generator = 17u32;
         for _ in 0..1024 {
             generator = generator
