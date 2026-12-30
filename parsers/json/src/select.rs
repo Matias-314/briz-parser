@@ -9,6 +9,8 @@ use crate::value::{array_index, pointer_tokens};
 use crate::{Error, Options, PointerError, ScanBackend};
 
 const MIN_REUSABLE_BYTES: usize = 32;
+const REUSE_PROBES: u8 = 4;
+const REUSE_INTERVAL: u8 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectError {
@@ -60,6 +62,7 @@ pub fn select_with_backend<'input>(
         found: None,
         ambiguous: false,
         object_tail: None,
+        track_next_object: false,
     };
     parser::parse_direct(bytes, options, &mut output, &mut Vec::new(), scanner)
         .map_err(SelectError::Json)?;
@@ -79,6 +82,7 @@ struct Selection<'source, 'tokens, 'pointer> {
     found: Option<Span>,
     ambiguous: bool,
     object_tail: Option<ObjectTail>,
+    track_next_object: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -96,8 +100,9 @@ struct Container {
     // The last element start for arrays and the first member separator for objects.
     checkpoint: usize,
     matched_key: bool,
-    array: bool,
+    track_tail: bool,
     reused_tail: bool,
+    reuse_probe: u8,
 }
 
 impl Output for Selection<'_, '_, '_> {
@@ -105,6 +110,7 @@ impl Output for Selection<'_, '_, '_> {
 
     fn open(&mut self, start: usize, _: usize, array: bool) -> Container {
         let path = self.next.take();
+        let track_next_object = std::mem::take(&mut self.track_next_object);
         let remaining = if array {
             path.and_then(|index| self.tokens.get(index))
                 .and_then(|token| array_index(token))
@@ -117,8 +123,9 @@ impl Output for Selection<'_, '_, '_> {
             remaining,
             checkpoint: 0,
             matched_key: false,
-            array,
+            track_tail: track_next_object && !array && path.is_none(),
             reused_tail: false,
+            reuse_probe: 0,
         }
     }
 
@@ -127,7 +134,7 @@ impl Output for Selection<'_, '_, '_> {
             self.found = Some(Span::new(container.start, end));
         }
         let start = container.checkpoint;
-        if !container.array && start != 0 && end - start >= MIN_REUSABLE_BYTES {
+        if container.track_tail && start != 0 && end - start >= MIN_REUSABLE_BYTES {
             self.object_tail = Some(ObjectTail {
                 object_start: container.start,
                 span: Span::new(start, end),
@@ -138,7 +145,7 @@ impl Output for Selection<'_, '_, '_> {
     }
 
     fn object_tail(&mut self, container: &mut Container, input: &mut Input<'_>, depth: usize) {
-        if container.path.is_some() || container.checkpoint != 0 || input.peek() != Some(b',') {
+        if !container.track_tail || container.checkpoint != 0 || input.peek() != Some(b',') {
             return;
         }
         container.checkpoint = input.position();
@@ -181,8 +188,9 @@ impl Output for Selection<'_, '_, '_> {
         });
     }
 
-    fn element(&mut self, container: &mut Container, start: usize) {
+    fn element(&mut self, container: &mut Container, start: usize, object: bool) {
         container.checkpoint = start;
+        self.track_next_object = object && container.reuse_probe < REUSE_PROBES;
         self.next = if container.remaining == Some(0) {
             container.remaining = None;
             container.path.map(|index| index + 1)
@@ -210,7 +218,7 @@ impl Output for Selection<'_, '_, '_> {
 
     fn repeated_elements(
         &self,
-        container: &Container,
+        container: &mut Container,
         input: &mut Input<'_>,
         limit: usize,
     ) -> usize {
@@ -223,6 +231,13 @@ impl Output for Selection<'_, '_, '_> {
         if start == 0 || width < MIN_REUSABLE_BYTES {
             return 0;
         }
+        // Sample again later if consecutive siblings did not share bytes.
+        if container.reuse_probe >= REUSE_PROBES {
+            container.reuse_probe = (container.reuse_probe + 1) % REUSE_INTERVAL;
+            if container.reuse_probe >= REUSE_PROBES {
+                return 0;
+            }
+        }
         let pattern = &self.source.as_bytes()[start..end];
         let span = input.take_prefix(|bytes| {
             bytes
@@ -232,9 +247,18 @@ impl Output for Selection<'_, '_, '_> {
                 .count()
                 * width
         });
-        let count = (span.end - span.start) / width;
+        let mut count = (span.end - span.start) / width;
         if count == 0 {
-            return self.repeated_integer_records(start, input, limit);
+            count = self.repeated_integer_records(start, input, limit);
+        }
+        if count != 0
+            || self
+                .object_tail
+                .is_some_and(|tail| tail.object_start == start && tail.reused)
+        {
+            container.reuse_probe = 0;
+        } else {
+            container.reuse_probe += 1;
         }
         count
     }

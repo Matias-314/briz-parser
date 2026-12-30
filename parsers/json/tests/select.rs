@@ -175,6 +175,23 @@ fn repeated_record_layouts_validate_each_number_and_stop_at_the_requested_index(
 }
 
 #[test]
+fn selection_handles_arrays_that_switch_between_varied_and_repeated_records() {
+    let mut document = String::from("[");
+    for index in 0..100 {
+        document.push_str(&format!(
+            r#"{{"id":{index},"text":"distinct item {index} with a long payload"}},"#
+        ));
+    }
+    document.push_str(&r#"{"id":100,"text":"repeated item with a long payload"},"#.repeat(120));
+    for tail in [r#"{"id":220}]"#, r#"{"id":0220}]"#, "]"] {
+        let document = format!("{document}{tail}");
+        for path in ["", "/99/id", "/100/id", "/160/id", "/220/id", "/221"] {
+            check(document.as_bytes(), path, Options::default());
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires the pinned JSONTestSuite checkout in build/json-test-suite"]
 fn selective_json_test_suite() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

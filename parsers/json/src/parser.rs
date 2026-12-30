@@ -25,7 +25,7 @@ pub(crate) trait Output {
     fn open(&mut self, start: usize, end: usize, array: bool) -> Self::Container;
     fn close(&mut self, container: Self::Container, end: usize, depth: usize);
     fn key(&mut self, container: &mut Self::Container, start: usize, end: usize, escaped: bool);
-    fn element(&mut self, _container: &mut Self::Container, _start: usize) {}
+    fn element(&mut self, _container: &mut Self::Container, _start: usize, _object: bool) {}
     fn leaf(&mut self, start: usize, end: usize, escaped: bool);
     fn object_tail(
         &mut self,
@@ -40,7 +40,7 @@ pub(crate) trait Output {
     fn skipped_elements(&mut self, _container: &mut Self::Container, _count: usize) {}
     fn repeated_elements(
         &self,
-        _container: &Self::Container,
+        _container: &mut Self::Container,
         _input: &mut Input<'_>,
         _limit: usize,
     ) -> usize {
@@ -292,7 +292,7 @@ impl<S: Lexical, O: Output> Parser<'_, '_, S, O> {
             if count == 0 {
                 count = self
                     .output
-                    .repeated_elements(&frame.output, &mut self.input, limit);
+                    .repeated_elements(&mut frame.output, &mut self.input, limit);
             }
             if count != 0 {
                 self.output.skipped_elements(&mut frame.output, count);
@@ -300,8 +300,11 @@ impl<S: Lexical, O: Output> Parser<'_, '_, S, O> {
             }
         }
         let frame = self.frames.last_mut().unwrap();
-        self.output
-            .element(&mut frame.output, self.input.position());
+        self.output.element(
+            &mut frame.output,
+            self.input.position(),
+            self.input.peek() == Some(b'{'),
+        );
         self.value()
     }
 
