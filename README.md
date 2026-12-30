@@ -6,11 +6,11 @@ Briz es el primer motor de ULP, un núcleo modular para construir parsers especi
 
 ## En un minuto
 
-Clona este repositorio y apunta una dependencia de tu proyecto a `parsers/json` dentro del checkout.
+Con Rust 1.86 o posterior, añade Briz como dependencia Git de Cargo.
 
 ```toml
 [dependencies]
-ulp-json = { path = "../briz-parser/parsers/json" }
+ulp-json = { git = "https://github.com/Matias-314/briz-parser", branch = "main" }
 ```
 
 ```rust
@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - **Valida el documento completo.** Comprueba UTF-8, gramática, escapes y anidamiento. Los errores tienen un intervalo de bytes y pueden resolverse a línea y columna.
 - **Presta cadenas sin escapes.** Una cinta de entradas con offsets de 32 bits apunta al texto original y permite saltar subárboles. Las cadenas con escapes se decodifican cuando se consultan.
-- **Escanea cadenas con AVX2 cuando está disponible.** Briz detecta la capacidad del procesador al crear la sesión y usa el escáner escalar en los demás equipos. `Session::with_backend` permite elegir la ruta para comparar y depurar.
+- **Usa AVX2 en x86-64 y NEON en ARM64.** Briz detecta la capacidad del procesador al crear la sesión y usa el escáner escalar en los demás equipos. `Session::with_backend` permite elegir la ruta para comparar y depurar. La CI comprueba Windows x86-64, Linux x86-64 y Linux ARM64.
 - **Ofrece un índice estructural opcional.** `parse_with_mode` y `Session::with_mode` admiten `ParseMode::Indexed`. La sesión puede reutilizar el almacenamiento del índice entre documentos.
 - **Conserva el texto de los números.** Puedes leer el lexema exacto de cualquier número válido o pedir una conversión a entero o flotante finito.
 - **Mantiene las claves duplicadas en orden.** `get` devuelve la primera y JSON Pointer informa de ambigüedad al referenciar una clave duplicada.
@@ -87,7 +87,7 @@ while let Some(value) = reader.next_value()? {
 
 ## Deserializar con Serde
 
-Habilita la feature `serde` en `ulp-json` para convertir a tipos que implementen `Deserialize`. La ruta predeterminada mantiene solo la dependencia interna de `ulp-core`.
+Habilita `features = ["serde"]` en la dependencia `ulp-json` para convertir a tipos que implementen `Deserialize`. La ruta predeterminada mantiene solo la dependencia interna de `ulp-core`.
 
 ```rust
 use std::collections::BTreeMap;

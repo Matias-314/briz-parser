@@ -2,7 +2,7 @@
 
 ## Qué mide
 
-Cada operación valida un documento completo, construye una representación navegable y la libera. Briz construye una cinta con offsets y difiere las conversiones. El benchmark mide las rutas directas (`scalar`, `avx2`) e indexadas (`index-scalar`, `index-avx2`). La construcción del índice y su liberación forman parte de la medición. Cuando AVX2 no está disponible, el CSV usa `scalar-fallback` o `index-scalar-fallback`. simdjson crea un parser por operación y yyjson usa `YYJSON_READ_NOFLAG`. La lectura del archivo, la preparación del buffer con padding y la comprobación de los adaptadores ocurren fuera de la medición. Todos los casos reciben los mismos bytes.
+Cada operación valida un documento completo, construye una representación navegable y la libera. Briz construye una cinta con offsets y difiere las conversiones. El benchmark mide las rutas directas (`scalar`, `avx2`, `neon`) y las rutas con índice prefijadas por `index-`. La construcción del índice y su liberación forman parte de la medición. Cuando SIMD no está disponible, el CSV usa `scalar-fallback` o `index-scalar-fallback`. simdjson crea un parser por operación y yyjson usa `YYJSON_READ_NOFLAG`. La lectura del archivo, la preparación del buffer con padding y la comprobación de los adaptadores ocurren fuera de la medición. Todos los casos reciben los mismos bytes.
 
 El ejecutable nativo calienta y calibra cada caso hasta alcanzar la duración objetivo del lote. Por defecto mide 15 lotes y rota qué parser se ejecuta primero entre datasets. El tiempo por documento se calcula dividiendo la duración de cada lote por su número de documentos. El CSV informa la mediana y el p95 por rango de esos promedios, además de MiB/s derivados de la mediana.
 
@@ -223,3 +223,11 @@ Las cuatro rutas comparan los valores, intervalos y diagnósticos de los 318 arc
 | JSON Patch, lote de dos operaciones | 25,33 ms | 5,94 ms |
 
 Medianas de 13 lotes. Ambos sistemas ejecutaron también la suite de benchmarks de DOM, selección y streaming, 318 casos de JSONTestSuite y 108 casos habilitados de JSON Patch. [CI de escritura y parches](https://github.com/Matias-314/briz-parser/actions/runs/52792808386)
+
+## Perfil del parser y del coste de crear la cinta
+
+`cargo run --locked --release -p ulp-json --example parser_throughput` mide parseo con cinta nueva, reutilización mediante `Session`, validación y selección de la raíz. Usa los datasets que genera `benchmarks/run.py`. La CI de la rama de optimización ejecuta el perfil, el benchmark de streaming y el de escritura con la revisión `fc074ef` y con la revisión actual en cada runner. Así se puede distinguir el coste del ciclo de vida de la cinta de la validación y de la consulta.
+
+La ruta directa usa el cursor de bytes al procesar cada token. Las cadenas cortas se resuelven en una palabra, los números avanzan el cursor una vez por lexema y los documentos densos reciben una estimación acotada de la capacidad inicial de la cinta. simdjson clasifica bytes por bloques antes de construir su cinta. El benchmark nativo permite comparar el efecto del diseño de cada parser y del formato de entrada. [Arquitectura de simdjson](https://arxiv.org/abs/1902.08318)
+
+El benchmark actualizado también mide el lote de JSON Patch con un registro de deshacer, que guarda los valores desplazados y evita copiar las partes del árbol ajenas a la edición.
