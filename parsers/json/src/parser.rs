@@ -230,7 +230,9 @@ trait Lexical {
 
 impl<S: StringScanner> Lexical for S {
     fn whitespace(&mut self, input: &mut Input<'_>) {
-        input.take_while(is_whitespace);
+        if input.peek().is_some_and(is_whitespace) {
+            input.take_while(is_whitespace);
+        }
     }
 
     fn string_run(&mut self, input: &mut Input<'_>) {

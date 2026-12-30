@@ -1,6 +1,6 @@
 use std::arch::aarch64::*;
 
-use super::{byte_prefix, Scalar, StringScanner};
+use super::{byte_prefix, plain_word_prefix, Scalar, StringScanner};
 use crate::index::{BlockMasks, CandidateBlock, IndexState};
 
 /// The token is constructed only after checking the runtime NEON feature.
@@ -9,11 +9,18 @@ pub(crate) struct Neon(pub(super) ());
 
 impl StringScanner for Neon {
     fn prefix(self, bytes: &[u8]) -> usize {
-        if bytes.len() < 16 {
+        let Some((first, tail)) = bytes.split_first_chunk::<8>() else {
             return byte_prefix(bytes);
+        };
+        let prefix = plain_word_prefix(first);
+        if prefix < 8 {
+            return prefix;
+        }
+        if tail.len() < 16 {
+            return 8 + Scalar.prefix(tail);
         }
         // SAFETY: A Neon token is only constructed on a supported CPU.
-        unsafe { string_prefix(bytes) }
+        8 + unsafe { string_prefix(tail) }
     }
 
     fn digit_pairs(self, bytes: &[u8]) -> usize {

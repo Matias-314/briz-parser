@@ -126,24 +126,30 @@ pub(crate) struct Scalar;
 
 impl StringScanner for Scalar {
     fn prefix(self, bytes: &[u8]) -> usize {
-        const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
-        const LOW_BITS: u64 = 0x0101_0101_0101_0101;
-        let has_zero_byte = |word: u64| (word.wrapping_sub(LOW_BITS) & !word & HIGH_BITS) != 0;
-
         let mut remaining = bytes;
         while let Some((chunk, tail)) = remaining.split_first_chunk::<8>() {
-            let word = u64::from_ne_bytes(*chunk);
-            // A control byte has no high three bits, and XOR detects exact matches.
-            if has_zero_byte(word & 0xe0e0_e0e0_e0e0_e0e0)
-                || has_zero_byte(word ^ 0x2222_2222_2222_2222)
-                || has_zero_byte(word ^ 0x5c5c_5c5c_5c5c_5c5c)
-            {
-                break;
+            let prefix = plain_word_prefix(chunk);
+            if prefix < 8 {
+                return bytes.len() - remaining.len() + prefix;
             }
             remaining = tail;
         }
         bytes.len() - remaining.len() + byte_prefix(remaining)
     }
+}
+
+#[inline]
+fn plain_word_prefix(chunk: &[u8; 8]) -> usize {
+    const HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+    const LOW_BITS: u64 = 0x0101_0101_0101_0101;
+    let zero_byte_bits = |word: u64| word.wrapping_sub(LOW_BITS) & !word & HIGH_BITS;
+    let word = u64::from_le_bytes(*chunk);
+    // A propagated borrow can mark bytes after the first match. Only the
+    // lowest set bit is needed, so those marks cannot change the result.
+    let special = zero_byte_bits(word & 0xe0e0_e0e0_e0e0_e0e0)
+        | zero_byte_bits(word ^ 0x2222_2222_2222_2222)
+        | zero_byte_bits(word ^ 0x5c5c_5c5c_5c5c_5c5c);
+    special.trailing_zeros() as usize / 8
 }
 
 fn byte_prefix(bytes: &[u8]) -> usize {
@@ -161,11 +167,18 @@ pub(crate) struct Avx2(());
 #[cfg(target_arch = "x86_64")]
 impl StringScanner for Avx2 {
     fn prefix(self, bytes: &[u8]) -> usize {
-        if bytes.len() < 32 {
+        let Some((first, tail)) = bytes.split_first_chunk::<8>() else {
             return byte_prefix(bytes);
+        };
+        let prefix = plain_word_prefix(first);
+        if prefix < 8 {
+            return prefix;
+        }
+        if tail.len() < 32 {
+            return 8 + Scalar.prefix(tail);
         }
         // SAFETY: An Avx2 token is only constructed after detecting AVX2.
-        unsafe { avx2_prefix(bytes) }
+        8 + unsafe { avx2_prefix(tail) }
     }
     fn digit_pairs(self, bytes: &[u8]) -> usize {
         if bytes.len() < 32 {

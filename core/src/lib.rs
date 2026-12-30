@@ -58,6 +58,7 @@ pub struct Input<'a> {
 }
 
 impl<'a> Input<'a> {
+    #[inline]
     pub fn new(bytes: &'a [u8]) -> Self {
         Self {
             remaining: bytes,
@@ -65,14 +66,17 @@ impl<'a> Input<'a> {
         }
     }
 
+    #[inline]
     pub fn position(&self) -> usize {
         self.position
     }
 
+    #[inline]
     pub fn peek(&self) -> Option<u8> {
         self.remaining.first().copied()
     }
 
+    #[inline]
     pub fn advance(&mut self) -> Option<u8> {
         let (&byte, tail) = self.remaining.split_first()?;
         self.remaining = tail;
@@ -80,12 +84,16 @@ impl<'a> Input<'a> {
         Some(byte)
     }
 
+    #[inline]
     pub fn consume(&mut self, byte: u8) -> bool {
-        if self.peek() == Some(byte) {
-            self.advance();
-            return true;
+        match self.remaining.split_first() {
+            Some((&first, tail)) if first == byte => {
+                self.remaining = tail;
+                self.position += 1;
+                true
+            }
+            _ => false,
         }
-        false
     }
 
     #[inline]
