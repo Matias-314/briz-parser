@@ -210,4 +210,16 @@ Las cuatro rutas comparan los valores, intervalos y diagnósticos de los 318 arc
 
 ## Escritura y parches
 
-`cargo run --locked --release -p ulp-json --example write_patch_throughput` mide escritura compacta y formateada sobre un documento de 25 000 registros. Las cuatro rutas verifican los mismos bytes de salida y el caudal usa el tamaño del documento de entrada. El benchmark compara ediciones de metadatos con una operación JSON Patch, un Merge Patch y un lote de dos operaciones JSON Patch que incluye el coste de la copia transaccional.
+`cargo run --locked --release -p ulp-json --example write_patch_throughput` mide escritura compacta y formateada sobre un documento de 25 000 registros. Cada ruta comprueba la salida exacta de su formato. El caudal usa el tamaño del documento de entrada. El benchmark compara ediciones de metadatos con una operación JSON Patch, un Merge Patch y un lote de dos operaciones JSON Patch que incluye el coste de la copia transaccional.
+
+| Operación | Windows x86-64 | Linux x86-64 |
+| --- | ---: | ---: |
+| Compacta desde la cinta | 604,42 MiB/s | 880,79 MiB/s |
+| Formateada desde la cinta | 412,72 MiB/s | 561,21 MiB/s |
+| Compacta desde el árbol editable | 317,79 MiB/s | 859,94 MiB/s |
+| Formateada desde el árbol editable | 279,77 MiB/s | 706,93 MiB/s |
+| JSON Patch, una operación | 0,195 µs | 0,081 µs |
+| JSON Merge Patch | 0,101 µs | 0,039 µs |
+| JSON Patch, lote de dos operaciones | 25,33 ms | 5,94 ms |
+
+Medianas de 13 lotes. Ambos sistemas ejecutaron también la suite de benchmarks de DOM, selección y streaming, 318 casos de JSONTestSuite y 108 casos habilitados de JSON Patch. [CI de escritura y parches](https://github.com/Matias-314/briz-parser/actions/runs/52792808386)
