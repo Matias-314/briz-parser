@@ -5,8 +5,6 @@ use std::{
     str::FromStr,
 };
 
-use ulp_core::Span;
-
 use crate::value::{array_index, pointer_tokens};
 use crate::writer::Formatter;
 use crate::{parse, Error, ErrorKind, Kind, PointerError, Value};

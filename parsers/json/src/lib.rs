@@ -5,6 +5,7 @@ mod index;
 mod ndjson;
 mod owned;
 mod parser;
+mod patch;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod record;
@@ -25,6 +26,7 @@ use ulp_core::{Limits, Location, Span};
 
 pub use ndjson::{NdjsonError, NdjsonReader, Record};
 pub use owned::{parse_owned, Number, OwnedValue};
+pub use patch::{apply_patch, PatchError, PatchErrorKind};
 pub use scan::ScanBackend;
 pub use select::{select, select_with_backend, SelectError};
 pub use stream::{JsonReader, StreamError, StreamValue};
