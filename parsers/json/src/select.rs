@@ -119,7 +119,7 @@ impl Output for Selection<'_, '_, '_> {
         let owner = self.next_array.take().filter(|_| !array && path.is_none());
         #[cfg(target_arch = "x86_64")]
         if let Some(owner) = owner {
-            self.records.open(owner, start);
+            self.records.open(owner, start, self.source.len());
         }
         let remaining = if array {
             path.and_then(|index| self.tokens.get(index))

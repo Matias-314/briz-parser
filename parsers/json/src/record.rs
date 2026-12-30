@@ -8,6 +8,10 @@ const CACHE_BITS: u32 = 7;
 const CACHE_SIZE: usize = 1 << CACHE_BITS;
 const MIN_LEN: usize = 64;
 const MAX_LEN: usize = 128;
+const MIN_CACHE_INPUT: usize = 4096;
+const MAX_PERIOD: usize = 8;
+const HISTORY_LEN: usize = MAX_PERIOD * 2;
+const MAX_CYCLE_BYTES: usize = MAX_PERIOD * MAX_LEN;
 
 pub(crate) struct RecordCache {
     scanner: Scanner,
@@ -34,8 +38,9 @@ impl RecordCache {
         }
     }
 
-    pub(crate) fn open(&mut self, owner: usize, start: usize) {
-        if matches!(self.scanner, Scanner::Avx2(_))
+    pub(crate) fn open(&mut self, owner: usize, start: usize, input_len: usize) {
+        if input_len - start >= MIN_CACHE_INPUT
+            && matches!(self.scanner, Scanner::Avx2(_))
             && self
                 .capture
                 .as_ref()
@@ -113,6 +118,7 @@ impl RecordCache {
 struct Shape {
     key: u64,
     len: usize,
+    load_len: usize,
     low: [u8; MAX_LEN],
     high: [u8; MAX_LEN],
     plain: [u32; MAX_LEN / 32],
@@ -123,6 +129,7 @@ impl Shape {
         let mut shape = Self {
             key,
             len: bytes.len(),
+            load_len: bytes.len().next_multiple_of(32),
             low: [0; MAX_LEN],
             high: [u8::MAX; MAX_LEN],
             plain: [0; MAX_LEN / 32],
@@ -166,13 +173,13 @@ fn slot(key: u64) -> usize {
     (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - CACHE_BITS)) as usize
 }
 
+#[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn markers(block: __m256i) -> u32 {
     // SAFETY: The caller checked AVX2.
     unsafe {
-        let quotes = _mm256_cmpeq_epi8(block, _mm256_set1_epi8(b'"' as i8));
         let commas = _mm256_cmpeq_epi8(block, _mm256_set1_epi8(b',' as i8));
-        _mm256_movemask_epi8(_mm256_or_si256(quotes, commas)) as u32
+        _mm256_movemask_epi8(commas) as u32
     }
 }
 
@@ -186,55 +193,142 @@ unsafe fn signature(bytes: *const u8) -> u64 {
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn consume_shapes(
-    mut bytes: &[u8],
-    shapes: &[Option<Shape>],
-    limit: usize,
-) -> (usize, usize) {
-    let original_len = bytes.len();
+unsafe fn consume_shapes(bytes: &[u8], shapes: &[Option<Shape>], limit: usize) -> (usize, usize) {
+    let mut consumed = 0;
     let mut count = 0;
-    while count < limit && bytes.len() >= MIN_LEN {
-        // SAFETY: At least two full blocks remain, and the caller checked AVX2.
-        let key = unsafe { signature(bytes.as_ptr()) };
-        let Some(shape) = &shapes[slot(key)] else {
-            break;
-        };
-        if shape.key != key || bytes.len() < shape.len.next_multiple_of(32) {
-            break;
+    let mut history = [0; HISTORY_LEN];
+    let mut observed = 0;
+    // SAFETY: Check the two signature blocks before loading them. Once a
+    // shape is found, check the rounded length before any additional loads.
+    unsafe {
+        while count < limit && bytes.len() - consumed >= MIN_LEN {
+            let position = bytes.as_ptr().add(consumed);
+            let first = _mm256_loadu_si256(position.cast());
+            let second = _mm256_loadu_si256(position.add(32).cast());
+            let key = u64::from(markers(first)) | (u64::from(markers(second)) << 32);
+            let index = slot(key);
+            let Some(shape) = &shapes[index] else {
+                break;
+            };
+            if shape.key != key || bytes.len() - consumed < shape.load_len {
+                break;
+            }
+            if !accepts_block(first, shape, 0) || !accepts_block(second, shape, 1) {
+                break;
+            }
+            if shape.load_len >= 96
+                && !accepts_block(_mm256_loadu_si256(position.add(64).cast()), shape, 2)
+            {
+                break;
+            }
+            if shape.load_len == 128
+                && !accepts_block(_mm256_loadu_si256(position.add(96).cast()), shape, 3)
+            {
+                break;
+            }
+            consumed += shape.len;
+            count += 1;
+            history[observed] = index;
+            observed += 1;
+            if observed == HISTORY_LEN {
+                let (extra_bytes, extra_records) =
+                    consume_cycles(&bytes[consumed..], shapes, &history, limit - count);
+                consumed += extra_bytes;
+                count += extra_records;
+                observed = 0;
+            }
         }
-        // SAFETY: Input and shape both contain the rounded number of bytes.
-        if !unsafe { matches_shape(bytes.as_ptr(), shape) } {
-            break;
-        }
-        bytes = &bytes[shape.len..];
-        count += 1;
     }
-    (original_len - bytes.len(), count)
+    (consumed, count)
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn accepts_block(block: __m256i, shape: &Shape, index: usize) -> bool {
+    // SAFETY: The caller uses one of the four blocks and checked AVX2.
+    unsafe {
+        let offset = index * 32;
+        let low = _mm256_loadu_si256(shape.low.as_ptr().add(offset).cast());
+        let high = _mm256_loadu_si256(shape.high.as_ptr().add(offset).cast());
+        accepts_range(block, low, high, shape.plain[index])
+    }
+}
+
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn accepts_range(block: __m256i, low: __m256i, high: __m256i, plain: u32) -> bool {
+    // SAFETY: The caller checked AVX2.
+    unsafe {
+        let clamped = _mm256_min_epu8(_mm256_max_epu8(block, low), high);
+        if _mm256_movemask_epi8(_mm256_cmpeq_epi8(block, clamped)) != -1 {
+            return false;
+        }
+        if plain != 0 {
+            let quotes = _mm256_cmpeq_epi8(block, _mm256_set1_epi8(b'"' as i8));
+            let escapes = _mm256_cmpeq_epi8(block, _mm256_set1_epi8(b'\\' as i8));
+            return _mm256_movemask_epi8(_mm256_or_si256(quotes, escapes)) as u32 & plain == 0;
+        }
+        true
+    }
 }
 
 #[target_feature(enable = "avx2")]
-unsafe fn matches_shape(bytes: *const u8, shape: &Shape) -> bool {
-    // SAFETY: The caller bounds all loads on the input and both range arrays.
-    unsafe {
-        for offset in (0..shape.len).step_by(32) {
-            let block = _mm256_loadu_si256(bytes.add(offset).cast());
-            let low = _mm256_loadu_si256(shape.low.as_ptr().add(offset).cast());
-            let high = _mm256_loadu_si256(shape.high.as_ptr().add(offset).cast());
-            let clamped = _mm256_min_epu8(_mm256_max_epu8(block, low), high);
-            if _mm256_movemask_epi8(_mm256_cmpeq_epi8(block, clamped)) != -1 {
-                return false;
-            }
-            let plain = shape.plain[offset / 32];
-            if plain != 0 {
-                let quotes = _mm256_cmpeq_epi8(block, _mm256_set1_epi8(b'"' as i8));
-                let escapes = _mm256_cmpeq_epi8(block, _mm256_set1_epi8(b'\\' as i8));
-                if _mm256_movemask_epi8(_mm256_or_si256(quotes, escapes)) as u32 & plain != 0 {
-                    return false;
+unsafe fn consume_cycles(
+    bytes: &[u8],
+    shapes: &[Option<Shape>],
+    history: &[usize; HISTORY_LEN],
+    limit: usize,
+) -> (usize, usize) {
+    let Some(period) = (1..=MAX_PERIOD.min(limit)).find(|&len| {
+        history[HISTORY_LEN - len * 2..HISTORY_LEN - len] == history[HISTORY_LEN - len..]
+    }) else {
+        return (0, 0);
+    };
+    let mut low = [0; MAX_CYCLE_BYTES];
+    let mut high = [u8::MAX; MAX_CYCLE_BYTES];
+    let mut plain = [0u32; MAX_CYCLE_BYTES / 32];
+    let mut stride = 0;
+    // Combine the validated layouts, preserving every range and separator.
+    for &index in &history[HISTORY_LEN - period..] {
+        let shape = shapes[index].as_ref().unwrap();
+        let end = stride + shape.len;
+        low[stride..end].copy_from_slice(&shape.low[..shape.len]);
+        high[stride..end].copy_from_slice(&shape.high[..shape.len]);
+        for (block, &mask) in shape.plain.iter().enumerate() {
+            if mask != 0 {
+                let shifted = u64::from(mask) << (stride % 32);
+                let index = stride / 32 + block;
+                plain[index] |= shifted as u32;
+                if shifted >> 32 != 0 {
+                    plain[index + 1] |= (shifted >> 32) as u32;
                 }
             }
         }
+        stride = end;
     }
-    true
+
+    let needed = stride.next_multiple_of(32);
+    let mut consumed = 0;
+    let mut count = 0;
+    // SAFETY: Each load is within a full block of the combined layout and the
+    // remaining input. The caller checked AVX2 and only full matches advance.
+    unsafe {
+        'cycle: while limit - count >= period && bytes.len() - consumed >= needed {
+            let position = bytes.as_ptr().add(consumed);
+            for (index, &plain) in plain[..needed / 32].iter().enumerate() {
+                let offset = index * 32;
+                let block = _mm256_loadu_si256(position.add(offset).cast());
+                let lower = _mm256_loadu_si256(low.as_ptr().add(offset).cast());
+                let upper = _mm256_loadu_si256(high.as_ptr().add(offset).cast());
+                if !accepts_range(block, lower, upper, plain) {
+                    break 'cycle;
+                }
+            }
+            consumed += stride;
+            count += period;
+        }
+    }
+    (consumed, count)
 }
 
 #[cfg(test)]
@@ -277,6 +371,31 @@ mod tests {
             good.replace("true", "null"),
         ] {
             assert_eq!(check(&bad, 4), (good.len(), 1), "{bad:?}");
+        }
+
+        let other = base.replace("true", "false");
+        // SAFETY: AVX2 was detected and both layouts are at least 64 bytes.
+        let other_key = unsafe { signature(other.as_ptr()) };
+        assert_ne!(slot(key), slot(other_key));
+        table[slot(other_key)] = Some(Shape::new(other_key, other.as_bytes(), 0, &[]));
+        let group = format!("{good}{other}");
+        let prefix = group.repeat(24);
+        let broken = good.replace("28", "08");
+        let records = format!("{prefix}{broken}{other}{prefix}");
+        // SAFETY: The same AVX2 and table invariants hold as above.
+        unsafe {
+            assert_eq!(
+                consume_shapes(records.as_bytes(), &table, 15),
+                (7 * group.len() + good.len(), 15)
+            );
+            assert_eq!(
+                consume_shapes(records.as_bytes(), &table, 33),
+                (16 * group.len() + good.len(), 33)
+            );
+            assert_eq!(
+                consume_shapes(records.as_bytes(), &table, 96),
+                (prefix.len(), 48)
+            );
         }
     }
 }
