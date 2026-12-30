@@ -93,6 +93,10 @@ AVX2 clasifica bloques completos de 32 bytes. Un XOR de prefijos propaga el esta
 
 Durante la validación, el cursor indexado consulta el primer bit activo a partir de la posición actual para saltar tramos de cadenas y espacios. Comprueba el byte actual antes de saltar espacios, ya que una palabra malformada puede interrumpirse en mitad de un token. Los números, literales, escapes y contenedores usan la misma máquina de estados que el modo directo. En una sesión indexada, la capacidad del vector se conserva hasta el siguiente documento. Las entradas ocupadas cuestan ocho bytes por bloque con candidatos.
 
+## Selección de registros
+
+`select` compara elementos consecutivos de un array con el último elemento validado y su separador. En objetos fuera de la ruta puede reutilizar un sufijo de miembros idéntico a la misma profundidad. Cuando el primer miembro es un entero sin signo, puede validar cada lexema nuevo y comparar los demás bytes con los del objeto anterior. Las comparaciones incluyen la puntuación y se detienen antes del índice solicitado o de la primera diferencia. La gramática compartida continúa desde ahí y conserva el diagnóstico de esa posición.
+
 ## NDJSON incremental
 
 `NdjsonReader<R: BufRead>` entrega un documento por avance. Reutiliza el buffer de línea y la sesión del parser, y limita el contenido que copia a `max_bytes + 2` para admitir CRLF en el límite. Si una línea supera ese tamaño, descarta su resto por bloques hasta el siguiente LF. El lector y la cinta conservan su capacidad para usos posteriores.

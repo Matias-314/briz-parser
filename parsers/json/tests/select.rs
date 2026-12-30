@@ -152,6 +152,29 @@ fn reused_object_suffixes_respect_pointer_matches_depth_and_errors() {
 }
 
 #[test]
+fn repeated_record_layouts_validate_each_number_and_stop_at_the_requested_index() {
+    for separator in [",", " \n,\t"] {
+        let record = |number: &str| {
+            format!(r#"{{ "id" : {number} ,"data":[true,3.14,10],"name":"escaped \n Unicode é"}}"#)
+        };
+        let mut prefix = String::from("[");
+        for number in ["0", "9", "10", "123456789012345678901234567890", "15"] {
+            prefix.push_str(&record(number));
+            prefix.push_str(separator);
+        }
+        for number in [
+            "7", "-42", "3.14", "4e-2", "01", "0e", "2x", "", "null", "\"17\"",
+        ] {
+            let document = format!("{prefix}{}{separator}{}]", record(number), record("84"));
+            for path in ["", "/1/id", "/2/id", "/3/id", "/5/id", "/6", "/~9"] {
+                check(document.as_bytes(), path, Options::default());
+            }
+        }
+        check(format!("{prefix}]").as_bytes(), "/0/id", Options::default());
+    }
+}
+
+#[test]
 #[ignore = "requires the pinned JSONTestSuite checkout in build/json-test-suite"]
 fn selective_json_test_suite() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

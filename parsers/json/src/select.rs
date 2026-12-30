@@ -78,7 +78,15 @@ struct Selection<'source, 'tokens, 'pointer> {
     next: Option<usize>,
     found: Option<Span>,
     ambiguous: bool,
-    object_tail: Option<(usize, Span)>,
+    object_tail: Option<ObjectTail>,
+}
+
+#[derive(Clone, Copy)]
+struct ObjectTail {
+    object_start: usize,
+    span: Span,
+    depth: usize,
+    reused: bool,
 }
 
 struct Container {
@@ -89,6 +97,7 @@ struct Container {
     checkpoint: usize,
     matched_key: bool,
     array: bool,
+    reused_tail: bool,
 }
 
 impl Output for Selection<'_, '_, '_> {
@@ -109,6 +118,7 @@ impl Output for Selection<'_, '_, '_> {
             checkpoint: 0,
             matched_key: false,
             array,
+            reused_tail: false,
         }
     }
 
@@ -118,7 +128,12 @@ impl Output for Selection<'_, '_, '_> {
         }
         let start = container.checkpoint;
         if !container.array && start != 0 && end - start >= MIN_REUSABLE_BYTES {
-            self.object_tail = Some((depth, Span::new(start, end)));
+            self.object_tail = Some(ObjectTail {
+                object_start: container.start,
+                span: Span::new(start, end),
+                depth,
+                reused: container.reused_tail,
+            });
         }
     }
 
@@ -127,19 +142,20 @@ impl Output for Selection<'_, '_, '_> {
             return;
         }
         container.checkpoint = input.position();
-        if let Some((validated_depth, span)) = self.object_tail {
-            if depth == validated_depth {
+        if let Some(tail) = self.object_tail {
+            if depth == tail.depth {
                 // This suffix starts between members of a completed object.
                 // An exact match validates the remaining members at the same
                 // depth. Leave the closing brace for the shared grammar.
-                let suffix = &self.source.as_bytes()[span.start..span.end];
-                input.take_prefix(|bytes| {
+                let suffix = &self.source.as_bytes()[tail.span.start..tail.span.end];
+                let span = input.take_prefix(|bytes| {
                     if bytes.starts_with(suffix) {
                         suffix.len() - 1
                     } else {
                         0
                     }
                 });
+                container.reused_tail = span.start != span.end;
             }
         }
     }
@@ -216,6 +232,63 @@ impl Output for Selection<'_, '_, '_> {
                 .count()
                 * width
         });
-        (span.end - span.start) / width
+        let count = (span.end - span.start) / width;
+        if count == 0 {
+            return self.repeated_integer_records(start, input, limit);
+        }
+        count
+    }
+}
+
+impl Selection<'_, '_, '_> {
+    fn repeated_integer_records(&self, start: usize, input: &mut Input<'_>, limit: usize) -> usize {
+        let Some(tail) = self.object_tail else {
+            return 0;
+        };
+        if !tail.reused || tail.object_start != start {
+            return 0;
+        }
+
+        let source = self.source.as_bytes();
+        let first_member = source[start..tail.span.start].trim_ascii_end();
+        let Some(last_non_digit) = first_member.iter().rposition(|byte| !byte.is_ascii_digit())
+        else {
+            return 0;
+        };
+        let digit_start = last_non_digit + 1;
+        if digit_start == first_member.len()
+            || first_member[..digit_start].trim_ascii_end().last() != Some(&b':')
+        {
+            return 0;
+        }
+
+        // The preceding object was validated, including its enclosing array
+        // separator. Match everything except its first member's unsigned integer.
+        let prefix = &first_member[..digit_start];
+        let suffix = &source[start + first_member.len()..input.position()];
+        let mut count = 0;
+        input.take_prefix(|bytes| {
+            let mut remaining = bytes;
+            for _ in 0..limit {
+                let Some(value) = remaining.strip_prefix(prefix) else {
+                    break;
+                };
+                let digits = match value.first() {
+                    Some(b'0') => 1,
+                    Some(b'1'..=b'9') => value
+                        .iter()
+                        .take_while(|byte| byte.is_ascii_digit())
+                        .count(),
+                    _ => break,
+                };
+                let Some(rest) = value[digits..].strip_prefix(suffix) else {
+                    break;
+                };
+                remaining = rest;
+                count += 1;
+            }
+            bytes.len() - remaining.len()
+        });
+        count
     }
 }
