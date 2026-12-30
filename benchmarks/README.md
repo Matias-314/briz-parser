@@ -172,15 +172,17 @@ La comparación usa `parse` + `pointer` y `select`, con el mismo backend y la mi
 
 El ejemplo conserva la carga original de registros mixtos, que repite el mismo objeto. Añade dos cargas de 35 000 registros. La primera cambia el `id` de cada objeto y conserva los demás miembros. La segunda cambia también los booleanos, algunos números y el texto. Las tres consultan el primer registro, el último y un índice ausente.
 
-Cada intervalo abarca las medianas de las consultas al primer valor, al último y a un índice ausente. La fila escalar mide la consulta al último valor. [Ejecución de Windows y Linux](https://github.com/Matias-314/briz-parser/actions/runs/52646817143)
+Cada intervalo abarca las medianas de las consultas al primer valor, al último y a un índice ausente. La fila escalar mide la consulta al último valor. La CI ejecuta el mismo ejemplo con la revisión `e010e30` y la revisión optimizada en cada equipo. [Ejecución de Windows y Linux](https://github.com/Matias-314/briz-parser/actions/runs/52782268798)
 
 | Carga | Backend | Windows x86-64 | Linux x86-64 |
 | --- | --- | ---: | ---: |
-| Un millón de puntuaciones de un dígito | AVX2 | 96,98–104,44× | 116,09–155,18× |
-| Un millón de puntuaciones de un dígito | Escalar | 25,15× | 25,75× |
-| Registros mixtos idénticos (benchmark original) | AVX2 | 21,06–22,68× | 40,64–45,42× |
-| Registros con distinto `id` | AVX2 | 11,77–12,50× | 19,18–20,45× |
-| Registros que cambian en varios campos | AVX2 | 1,07–1,10× | 0,85–0,89× |
+| Un millón de puntuaciones de un dígito | AVX2 | 111,61–131,62× | 104,67–155,51× |
+| Un millón de puntuaciones de un dígito | Escalar | 29,77× | 28,38× |
+| Registros mixtos idénticos (benchmark original) | AVX2 | 24,08–25,88× | 40,26–44,45× |
+| Registros con distinto `id` | AVX2 | 12,73–13,88× | 19,50–20,06× |
+| Registros que cambian en varios campos | AVX2 | 23,09–25,70× | 23,51–23,77× |
+
+En la carga con varios campos cambiantes, la mediana de `select` pasó de 433–435 a 8 825–9 288 MiB/s en Windows y de 513–523 a 13 587–13 968 MiB/s en Linux. Estos factores dependen de que los registros compartan formatos. La gramática general procesa cualquier registro que no coincida.
 
 ## Conformidad de Briz
 
