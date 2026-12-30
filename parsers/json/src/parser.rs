@@ -72,6 +72,19 @@ impl Output for Vec<Entry> {
     }
 }
 
+impl Output for () {
+    type Container = ();
+
+    fn open(&mut self, _: usize, _: usize, _: bool) {}
+    fn close(&mut self, _: (), _: usize, _: usize) {}
+    fn key(&mut self, _: &mut (), _: usize, _: usize, _: bool) {}
+    fn leaf(&mut self, _: usize, _: usize, _: bool) {}
+
+    fn skip_elements(&self, _: &()) -> usize {
+        usize::MAX
+    }
+}
+
 struct Parser<'input, 'storage, S, O: Output> {
     input: Input<'input>,
     output: &'storage mut O,

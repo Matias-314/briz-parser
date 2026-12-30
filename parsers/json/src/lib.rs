@@ -12,6 +12,7 @@ mod scan;
 mod select;
 #[cfg(feature = "serde")]
 pub mod serde;
+mod stream;
 mod strings;
 #[allow(unsafe_code)]
 mod utf8;
@@ -23,6 +24,7 @@ use ulp_core::{Limits, Location, Span};
 pub use ndjson::{NdjsonError, NdjsonReader, Record};
 pub use scan::ScanBackend;
 pub use select::{select, select_with_backend, SelectError};
+pub use stream::{JsonReader, StreamError, StreamValue};
 pub use value::{Kind, PointerError, Value};
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -164,6 +166,17 @@ impl Session {
 
 pub fn parse(bytes: &[u8]) -> Result<Document<'_, 'static>, Error> {
     parse_with_options(bytes, Options::default())
+}
+
+/// Validates a single complete JSON document without building a value tape.
+pub fn validate(bytes: &[u8]) -> Result<(), Error> {
+    validate_with_options(bytes, Options::default())
+}
+
+pub fn validate_with_options(bytes: &[u8], options: Options) -> Result<(), Error> {
+    let scanner = scan::Scanner::new(ScanBackend::Auto);
+    parser::validate_source(bytes, options, scanner)?;
+    parser::parse_direct(bytes, options, &mut (), &mut Vec::new(), scanner)
 }
 
 pub fn parse_with_options(bytes: &[u8], options: Options) -> Result<Document<'_, 'static>, Error> {
