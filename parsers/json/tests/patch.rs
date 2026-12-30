@@ -122,6 +122,31 @@ fn test_compares_numbers_exactly_without_floating_point_or_exponent_limits() {
 }
 
 #[test]
+fn rollback_restores_array_slots_object_order_overwrites_and_the_root() {
+    let original = json(
+        r#"{"first":0,"x":{"child":{"n":2},"other":1},"array":[{"v":1},{"v":2},{"v":3}],"last":4}"#,
+    );
+    for instructions in [
+        r#"{"op":"move","from":"/x/child","path":"/x"},{"op":"move","from":"/array/2","path":"/array/0"},{"op":"replace","path":"/array/1/v","value":7}"#,
+        r#"{"op":"move","from":"/x/child","path":""},{"op":"add","path":"/new","value":2},{"op":"copy","from":"/n","path":"/new"}"#,
+        r#"{"op":"remove","path":"/first"},{"op":"add","path":"/first","value":9},{"op":"move","from":"/array/0","path":"/x/other"},{"op":"add","path":"/array/0","value":5}"#,
+        r#"{"op":"remove","path":""},{"op":"add","path":"","value":{"replacement":1}}"#,
+    ] {
+        let mut value = original.clone();
+        let patch = json(&format!(
+            r#"[{instructions},{{"op":"remove","path":"/missing"}}]"#
+        ));
+        let error = apply_patch(&mut value, &patch).unwrap_err();
+        assert_eq!(error.kind, PatchErrorKind::TargetNotFound);
+        let OwnedValue::Array(operations) = patch else {
+            unreachable!()
+        };
+        assert_eq!(error.operation, Some(operations.len() - 1));
+        assert_eq!(value, original);
+    }
+}
+
+#[test]
 #[ignore = "requires the pinned JSON Patch test suite in build/json-patch-tests"]
 fn community_json_patch_and_rfc_examples() {
     let fixture =
