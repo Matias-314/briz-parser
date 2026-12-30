@@ -2,7 +2,7 @@ use std::hint::black_box;
 use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
 
-use ulp_json::{parse, NdjsonReader, Options, Session};
+use ulp_json::{parse, JsonReader, NdjsonReader, Options, Session, Value};
 
 const RECORD: &[u8] = "{\"id\":42,\"text\":\"Briz · café 🌍\",\"active\":true}\n".as_bytes();
 const RECORDS: usize = 100_000;
@@ -28,6 +28,58 @@ fn streaming_reader(input: &[u8], count: usize) -> u64 {
         sum += record.document.root().get("id").unwrap().as_u64().unwrap();
     }
     sum
+}
+
+fn read_json(
+    reader: &mut JsonReader<BufReader<&[u8]>>,
+    count: usize,
+    id: impl Fn(Value<'_, '_>) -> u64,
+) -> u64 {
+    (0..count)
+        .map(|_| id(reader.next_value().unwrap().unwrap().document.root()))
+        .sum()
+}
+
+fn id(value: Value<'_, '_>) -> u64 {
+    value.get("id").unwrap().as_u64().unwrap()
+}
+
+fn json_sequence(input: &[u8], count: usize) -> u64 {
+    read_json(
+        &mut JsonReader::new(BufReader::new(input), Options::default()),
+        count,
+        id,
+    )
+}
+
+#[cfg(feature = "serde")]
+fn typed_sequence(input: &[u8], count: usize) -> u64 {
+    #[derive(serde::Deserialize)]
+    struct Id {
+        id: u64,
+    }
+    read_json(
+        &mut JsonReader::new(BufReader::new(input), Options::default()),
+        count,
+        |value| ulp_json::serde::from_value::<Id>(value).unwrap().id,
+    )
+}
+
+fn json_array(input: &[u8], count: usize) -> u64 {
+    let mut reader = JsonReader::array(BufReader::new(input), Options::default());
+    let sum = read_json(&mut reader, count, id);
+    assert!(reader.next_value().unwrap().is_none());
+    sum
+}
+
+fn dom_array(input: &[u8], _: usize) -> u64 {
+    parse(input)
+        .unwrap()
+        .root()
+        .elements()
+        .unwrap()
+        .map(id)
+        .sum()
 }
 
 fn reused_session(input: &[u8], count: usize) -> u64 {
@@ -57,31 +109,34 @@ fn measure(run: fn(&[u8], usize) -> u64, input: &[u8], count: usize) -> Duration
 fn main() {
     let input = RECORD.repeat(RECORDS);
     let implementations = [
-        fresh_document as fn(&[u8], usize) -> u64,
-        reused_session,
-        streaming_reader,
+        (
+            "read_until + parse",
+            fresh_document as fn(&[u8], usize) -> u64,
+        ),
+        ("read_until + Session", reused_session),
+        ("NdjsonReader", streaming_reader),
+        ("JsonReader sequence", json_sequence),
+        #[cfg(feature = "serde")]
+        ("JsonReader sequence + Serde", typed_sequence),
     ];
-    for implementation in implementations {
+    for (_, implementation) in implementations {
         measure(implementation, &input, RECORDS);
     }
-    let mut first = [Vec::new(), Vec::new(), Vec::new()];
+    let mut first = vec![Vec::new(); implementations.len()];
     for sample in 0..101 {
-        for offset in 0..3 {
-            let slot = (sample + offset) % 3;
-            first[slot].push(measure(implementations[slot], &input, 1));
+        for offset in 0..implementations.len() {
+            let slot = (sample + offset) % implementations.len();
+            first[slot].push(measure(implementations[slot].1, &input, 1));
         }
     }
-    let mut throughput = [Vec::new(), Vec::new(), Vec::new()];
+    let mut throughput = vec![Vec::new(); implementations.len()];
     for sample in 0..13 {
-        for offset in 0..3 {
-            let slot = (sample + offset) % 3;
-            throughput[slot].push(measure(implementations[slot], &input, RECORDS));
+        for offset in 0..implementations.len() {
+            let slot = (sample + offset) % implementations.len();
+            throughput[slot].push(measure(implementations[slot].1, &input, RECORDS));
         }
     }
-    for (slot, name) in ["read_until + parse", "read_until + Session", "NdjsonReader"]
-        .into_iter()
-        .enumerate()
-    {
+    for (slot, (name, _)) in implementations.into_iter().enumerate() {
         first[slot].sort_unstable();
         throughput[slot].sort_unstable();
         let rate = input.len() as f64 / (1024.0 * 1024.0 * throughput[slot][6].as_secs_f64());
@@ -89,5 +144,34 @@ fn main() {
             "{name}: {rate:.2} MiB/s, first record {} ns",
             first[slot][50].as_nanos()
         );
+    }
+
+    let mut array = Vec::with_capacity(input.len() + 1);
+    array.push(b'[');
+    for i in 0..RECORDS {
+        if i != 0 {
+            array.push(b',');
+        }
+        array.extend_from_slice(&RECORD[..RECORD.len() - 1]);
+    }
+    array.push(b']');
+    let implementations = [
+        ("Array DOM", dom_array as fn(&[u8], usize) -> u64),
+        ("JsonReader array", json_array),
+    ];
+    let mut batches = [[Duration::ZERO; 13]; 2];
+    for (_, run) in implementations {
+        measure(run, &array, RECORDS);
+    }
+    for sample in 0..13 {
+        for offset in 0..2 {
+            let slot = (sample + offset) % 2;
+            batches[slot][sample] = measure(implementations[slot].1, &array, RECORDS);
+        }
+    }
+    for (slot, (name, _)) in implementations.into_iter().enumerate() {
+        batches[slot].sort_unstable();
+        let rate = array.len() as f64 / (1024.0 * 1024.0 * batches[slot][6].as_secs_f64());
+        println!("{name}: {rate:.2} MiB/s");
     }
 }
