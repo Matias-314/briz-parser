@@ -168,19 +168,19 @@ La comparación que también reutiliza `Session` dio 269,89 MiB/s para `read_unt
 cargo run --locked --release -p ulp-json --example selective_throughput
 ```
 
-La comparación usa `parse` + `pointer` y `select`, con el mismo backend y la misma validación del documento completo. En cada caso alterna el orden de 13 pares de lotes y comprueba que se devuelve el mismo valor. En Windows x86-64 se observaron estas medianas:
-
-| Carga | Ruta | Backend | Factor selectivo |
-| --- | --- | --- | ---: |
-| Un millón de puntuaciones de un dígito | Primera | AVX2 | 117,82× |
-| Un millón de puntuaciones de un dígito | Última | AVX2 | 125,84× |
-| Un millón de puntuaciones de un dígito | Ausente | AVX2 | 143,16× |
-| Un millón de puntuaciones de un dígito | Última | Escalar | 34,24× |
-| 35 000 registros mixtos | Primera, última y ausente | AVX2 | 1,40–1,49× |
-
-Las puntuaciones ejercitan el caso de enteros compactos que se puede validar por bloques. Los factores varían con la carga, el backend y el coste de construir la cinta completa. Los registros mixtos ejercitan la gramática general.
+La comparación usa `parse` + `pointer` y `select`, con el mismo backend y la misma validación del documento completo. En cada caso alterna el orden de 13 pares de lotes y comprueba que se devuelve el mismo valor.
 
 El ejemplo conserva la carga original de registros mixtos, que repite el mismo objeto. Añade dos cargas de 35 000 registros. La primera cambia el `id` de cada objeto y conserva los demás miembros. La segunda cambia también los booleanos, algunos números y el texto. Las tres consultan el primer registro, el último y un índice ausente.
+
+Cada intervalo abarca las medianas de las consultas al primer valor, al último y a un índice ausente. La fila escalar mide la consulta al último valor. [Ejecución de Windows y Linux](https://github.com/Matias-314/briz-parser/actions/runs/52646817143)
+
+| Carga | Backend | Windows x86-64 | Linux x86-64 |
+| --- | --- | ---: | ---: |
+| Un millón de puntuaciones de un dígito | AVX2 | 96,98–104,44× | 116,09–155,18× |
+| Un millón de puntuaciones de un dígito | Escalar | 25,15× | 25,75× |
+| Registros mixtos idénticos (benchmark original) | AVX2 | 21,06–22,68× | 40,64–45,42× |
+| Registros con distinto `id` | AVX2 | 11,77–12,50× | 19,18–20,45× |
+| Registros que cambian en varios campos | AVX2 | 1,07–1,10× | 0,85–0,89× |
 
 ## Conformidad de Briz
 

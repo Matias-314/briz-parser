@@ -95,7 +95,7 @@ Durante la validación, el cursor indexado consulta el primer bit activo a parti
 
 ## Selección de registros
 
-`select` compara elementos consecutivos de un array con el último elemento validado y su separador. En objetos fuera de la ruta puede reutilizar un sufijo de miembros idéntico a la misma profundidad. Cuando el primer miembro es un entero sin signo, puede validar cada lexema nuevo y comparar los demás bytes con los del objeto anterior. Las comparaciones incluyen la puntuación y se detienen antes del índice solicitado o de la primera diferencia. La gramática compartida continúa desde ahí y conserva el diagnóstico de esa posición.
+`select` compara elementos consecutivos de un array con el último elemento validado y su separador. En objetos del array fuera de la ruta puede reutilizar un sufijo de miembros idéntico a la misma profundidad. Cuando el primer miembro es un entero sin signo, puede validar cada lexema nuevo y comparar los demás bytes con los del objeto anterior. Las comparaciones incluyen la puntuación y se detienen antes del índice solicitado o de la primera diferencia. La gramática compartida continúa desde ahí y conserva el diagnóstico de esa posición. Si las comparaciones dejan de encontrar coincidencias, Briz analiza los elementos siguientes y vuelve a intentar el reúso más adelante.
 
 ## NDJSON incremental
 
