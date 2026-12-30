@@ -53,6 +53,14 @@ jobs:
       - name: Benchmark selective lookup and NDJSON
         shell: bash
         run: |
+          if [[ "$GITHUB_REF_NAME" == perf/varied-json-records ]]; then
+            git fetch --quiet --no-tags --depth=1 origin e010e30ed242ab6ae16fdc9f3302710978986b5e
+            git worktree add --quiet --detach build/selection-baseline FETCH_HEAD
+            cp parsers/json/examples/selective_throughput.rs build/selection-baseline/parsers/json/examples/
+            echo 'Selection baseline'
+            cargo run --locked --release --manifest-path build/selection-baseline/Cargo.toml -p ulp-json --example selective_throughput
+          fi
+          echo 'Current selection'
           cargo run --locked --release -p ulp-json --example selective_throughput
           cargo run --locked --release -p ulp-json --example ndjson_throughput
       - name: Upload the Linux benchmark results

@@ -37,6 +37,8 @@ fn compare(label: &str, bytes: &[u8], path: &str, backend: ScanBackend) {
     }
     measure(true, iterations);
     let mut ratios = Vec::new();
+    let mut selected_throughput = Vec::new();
+    let mib = iterations as f64 * bytes.len() as f64 / (1024.0 * 1024.0);
     for sample in 0..13 {
         let (old, new) = if sample % 2 == 0 {
             (measure(false, iterations), measure(true, iterations))
@@ -45,11 +47,13 @@ fn compare(label: &str, bytes: &[u8], path: &str, backend: ScanBackend) {
             (measure(false, iterations), new)
         };
         ratios.push(old / new);
+        selected_throughput.push(mib / new);
     }
     ratios.sort_by(f64::total_cmp);
+    selected_throughput.sort_by(f64::total_cmp);
     println!(
-        "{label:18} {path:14} {backend:?}: {:.2}x ({:.2}–{:.2})",
-        ratios[6], ratios[0], ratios[12]
+        "{label:18} {path:14} {backend:?}: {:.2}x ({:.2}–{:.2}), select {:.2} MiB/s",
+        ratios[6], ratios[0], ratios[12], selected_throughput[6]
     );
 }
 
