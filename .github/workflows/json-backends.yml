@@ -2,7 +2,7 @@ name: JSON backends
 
 on:
   push:
-    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer, perf/mixed-json-selection, perf/varied-json-records, feat/serde-json-stream, feat/json-write-patch]
+    branches: [main, perf/neon-dom-patch, feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer, perf/mixed-json-selection, perf/varied-json-records, feat/serde-json-stream, feat/json-write-patch]
   workflow_dispatch:
 
 permissions:
@@ -16,9 +16,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, ubuntu-24.04]
+        include:
+          - os: windows-2022
+            backend: avx2
+          - os: ubuntu-24.04
+            backend: avx2
+          - os: ubuntu-24.04-arm
+            backend: neon
     env:
-      BRIZ_EXPECT_BACKEND: avx2
+      BRIZ_EXPECT_BACKEND: ${{ matrix.backend }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: Install Rust and load the pinned conformance suites
@@ -37,7 +43,7 @@ jobs:
           cargo test --locked --workspace --features serde
           cargo test --locked -p ulp-json --tests --features serde -- --ignored --nocapture
       - name: Verify runtime fallback without AVX2
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && matrix.backend == 'avx2'
         env:
           BRIZ_EXPECT_BACKEND: scalar
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: qemu-x86_64 -cpu Nehalem
@@ -59,6 +65,20 @@ jobs:
           "$venv_python" -m pip install --disable-pip-version-check ziglang==0.15.2
           zig_path=$("$venv_python" -c 'import os, ziglang; from pathlib import Path; print(Path(ziglang.__file__).with_name("zig.exe" if os.name == "nt" else "zig"))')
           "$venv_python" benchmarks/run.py --zig "$zig_path"
+      - name: Profile the parser on the same inputs and runner
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" == perf/neon-dom-patch ]]; then
+            git fetch --quiet --no-tags --depth=1 origin fc074ef72bd2e66625f7c77da554a2c8be7fdfe1
+            git worktree add --quiet --detach build/parser-before FETCH_HEAD
+            cp parsers/json/examples/parser_throughput.rs build/parser-before/parsers/json/examples/
+            echo 'Previous parser and editing profile'
+            cargo run --locked --release --manifest-path build/parser-before/Cargo.toml -p ulp-json --example parser_throughput
+            cargo run --locked --release --manifest-path build/parser-before/Cargo.toml -p ulp-json --features serde --example ndjson_throughput
+            cargo run --locked --release --manifest-path build/parser-before/Cargo.toml -p ulp-json --example write_patch_throughput
+          fi
+          echo 'Current parser profile'
+          cargo run --locked --release -p ulp-json --example parser_throughput
       - name: Benchmark selection, streaming, writing and patches
         shell: bash
         run: |
