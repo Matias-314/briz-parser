@@ -64,12 +64,26 @@ pub fn apply_patch(target: &mut OwnedValue, patch: &OwnedValue) -> Result<(), Pa
     if operations.is_empty() {
         return Ok(());
     }
+    if let [operation] = operations.as_slice() {
+        let err = |kind| PatchError {
+            operation: Some(0),
+            kind,
+        };
+        let (fields, kind) = operation_parts(operation).map_err(err)?;
+        // Unlike move, the other operations resolve every fallible path
+        // before mutating, so one such operation never needs a snapshot.
+        if kind != "move" {
+            return apply(target, fields, kind).map_err(err);
+        }
+    }
     let mut working = target.clone();
     for (index, operation) in operations.iter().enumerate() {
-        apply(&mut working, operation).map_err(|kind| PatchError {
+        let err = |kind| PatchError {
             operation: Some(index),
             kind,
-        })?;
+        };
+        let (fields, kind) = operation_parts(operation).map_err(err)?;
+        apply(&mut working, fields, kind).map_err(err)?;
     }
     *target = working;
     Ok(())
@@ -78,11 +92,14 @@ pub fn apply_patch(target: &mut OwnedValue, patch: &OwnedValue) -> Result<(), Pa
 type Path<'a> = Vec<Cow<'a, str>>;
 type ResultKind<T> = Result<T, PatchErrorKind>;
 
-fn apply(target: &mut OwnedValue, operation: &OwnedValue) -> ResultKind<()> {
+fn operation_parts(operation: &OwnedValue) -> ResultKind<(&[(String, OwnedValue)], &str)> {
     let OwnedValue::Object(fields) = operation else {
         return Err(PatchErrorKind::InvalidOperation);
     };
-    let kind = string_member(fields, "op")?;
+    Ok((fields, string_member(fields, "op")?))
+}
+
+fn apply(target: &mut OwnedValue, fields: &[(String, OwnedValue)], kind: &str) -> ResultKind<()> {
     let path = path_member(fields, "path")?;
     match kind {
         "add" => add(target, &path, member(fields, "value")?.clone()),

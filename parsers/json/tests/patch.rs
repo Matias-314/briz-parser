@@ -74,6 +74,11 @@ fn patch_is_atomic_and_rejects_ambiguous_or_unresolvable_paths() {
             PatchErrorKind::AmbiguousKey,
         ),
     ] {
+        let mut single = original.clone();
+        let error = apply_patch(&mut single, &json(&format!("[{bad}]"))).unwrap_err();
+        assert_eq!((error.operation, error.kind), (Some(0), kind));
+        assert_eq!(single, original);
+
         let mut actual = original.clone();
         let patch = json(&format!(
             r#"[{{"op":"add","path":"/first","value":0}},{bad}]"#
