@@ -162,6 +162,18 @@ El microbenchmark lee 100 000 registros desde memoria con el mismo `BufReader` y
 
 La comparación que también reutiliza `Session` dio 269,89 MiB/s para `read_until + Session` y 254,98 MiB/s para `NdjsonReader` en Windows. En la misma corrida, `read_until + parse` alcanzó 135,35 MiB/s. La mayor parte de la ganancia proviene de reutilizar la sesión. El lector ofrece límites por registro, ubicación de errores y recuperación de líneas inválidas.
 
+Para medir también el lector JSON general y la deserialización opcional, ejecuta `cargo run --locked --release -p ulp-json --features serde --example ndjson_throughput`. El modo secuencia usa los mismos bytes que NDJSON y comprueba la misma suma de IDs. La variante con Serde extrae el ID como un struct. Para el caso array, el ejemplo compara construir una cinta para todo el documento con validar y entregar un elemento por vez.
+
+| Operación | Windows x86-64 (MiB/s) | Linux x86-64 (MiB/s) |
+| --- | ---: | ---: |
+| `NdjsonReader` | 436,68 | 301,02 |
+| `JsonReader`, secuencia | 339,01 | 243,80 |
+| `JsonReader`, secuencia con Serde | 290,41 | 196,23 |
+| `JsonReader`, array incremental | 331,71 | 243,44 |
+| Array con cinta completa | 430,92 | 465,75 |
+
+Medianas de 13 lotes por operación. Ambos sistemas ejecutaron también los benchmarks de selección y DOM con los parsers de referencia de la suite. [CI de Serde y streaming](https://github.com/Matias-314/briz-parser/actions/runs/52789138268)
+
 ## Extracción selectiva
 
 ```sh
