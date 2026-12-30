@@ -210,4 +210,4 @@ Las cuatro rutas comparan los valores, intervalos y diagnósticos de los 318 arc
 
 ## Escritura y parches
 
-`cargo run --locked --release -p ulp-json --example write_patch_throughput` mide escritura compacta y formateada sobre un documento de 25 000 registros. Las cuatro rutas verifican los mismos bytes de salida y el caudal usa el tamaño del documento de entrada. La medición de JSON Patch y Merge Patch incluye la copia transaccional para una edición de metadatos en ese mismo árbol.
+`cargo run --locked --release -p ulp-json --example write_patch_throughput` mide escritura compacta y formateada sobre un documento de 25 000 registros. Las cuatro rutas verifican los mismos bytes de salida y el caudal usa el tamaño del documento de entrada. El benchmark compara ediciones de metadatos con una operación JSON Patch, un Merge Patch y un lote de dos operaciones JSON Patch que incluye el coste de la copia transaccional.
