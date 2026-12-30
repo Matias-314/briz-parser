@@ -104,3 +104,9 @@ Con AVX2, `select` también aprende formatos a partir de objetos del mismo array
 `NdjsonReader<R: BufRead>` entrega un documento por avance. Reutiliza el buffer de línea y la sesión del parser, y limita el contenido que copia a `max_bytes + 2` para admitir CRLF en el límite. Si una línea supera ese tamaño, descarta su resto por bloques hasta el siguiente LF. El lector y la cinta conservan su capacidad para usos posteriores.
 
 Cada registro expone su línea física y su offset absoluto. Los diagnósticos JSON conservan su intervalo relativo al registro. El lector admite LF, CRLF y un último registro sin LF, omite líneas vacías y rechaza retornos de carro dentro de un registro. Un error de registro permite continuar. Un fallo de E/S termina el lector.
+
+## JSON incremental y Serde
+
+`JsonReader<R: BufRead>` delimita documentos separados por espacios o elementos de un array según el modo seleccionado. La delimitación conserva el estado de comillas, escapes y profundidad entre bloques de E/S. Cada valor se valida con la gramática compartida antes de exponerlo. El lector presta el documento hasta el siguiente avance y reutiliza el buffer y `Session`. Los errores terminan el lector y el fin de un array solo se confirma tras comprobar el cierre y el resto de la entrada. El límite de bytes se aplica al valor individual.
+
+El módulo opcional `serde` convierte valores directamente desde la cinta. Las secuencias y los mapas avanzan por los offsets de sus subárboles, y los errores de conversión conservan el intervalo más específico disponible. La gramática y la validación del texto de entrada siguen en `ulp-json`.

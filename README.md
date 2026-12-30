@@ -67,10 +67,43 @@ assert_eq!(sum, 3);
 
 `Options::limits.max_bytes` limita el tamaño de cada registro. Cada documento presta su texto y cinta hasta el siguiente avance. Una línea malformada devuelve su número y offset, y el lector puede continuar con la siguiente.
 
+## Leer JSON incremental
+
+`JsonReader::new` lee valores JSON separados por espacios, incluso si ocupan varias líneas. `JsonReader::array` recorre un array de nivel superior y reutiliza el almacenamiento entre elementos. Agota el lector para comprobar el cierre del array y el fin de la entrada.
+
+```rust
+use std::io::BufReader;
+use ulp_json::{JsonReader, Options};
+
+let input = b"[\n  {\"id\": 1},\n  {\"id\": 2}\n]";
+let mut reader = JsonReader::array(BufReader::new(&input[..]), Options::default());
+while let Some(value) = reader.next_value()? {
+    assert!(value.document.root().get("id").is_some());
+}
+# Ok::<(), ulp_json::StreamError>(())
+```
+
+`validate` comprueba un documento completo sin construir su cinta. En streaming, el límite de bytes se aplica a cada valor y los diagnósticos incluyen el offset absoluto de su comienzo.
+
+## Deserializar con Serde
+
+Habilita la feature `serde` en `ulp-json` para convertir a tipos que implementen `Deserialize`. La ruta predeterminada mantiene solo la dependencia interna de `ulp-core`.
+
+```rust
+use std::collections::BTreeMap;
+
+let data: BTreeMap<&str, u64> = ulp_json::serde::from_slice(br#"{"id":42}"#)?;
+assert_eq!(data["id"], 42);
+# Ok::<(), ulp_json::serde::Error>(())
+```
+
+`serde::from_value` reutiliza cualquier valor ya validado, incluido un elemento de `JsonReader` o `NdjsonReader`. Los datos se pueden prestar de la entrada cuando su representación lo permite. La comprobación de la sintaxis precede a la conversión de tipos.
+
 ## Pruebas y benchmarks
 
 ```sh
 cargo test --workspace --locked
+cargo test --workspace --locked --features serde
 python benchmarks/run.py
 ```
 
