@@ -25,12 +25,20 @@ pub(crate) trait Output {
     fn open(&mut self, start: usize, end: usize, array: bool) -> Self::Container;
     fn close(&mut self, container: Self::Container, end: usize);
     fn key(&mut self, container: &mut Self::Container, start: usize, end: usize, escaped: bool);
-    fn element(&mut self, _container: &mut Self::Container) {}
+    fn element(&mut self, _container: &mut Self::Container, _start: usize) {}
     fn leaf(&mut self, start: usize, end: usize, escaped: bool);
     fn skip_elements(&self, _container: &Self::Container) -> usize {
         0
     }
     fn skipped_elements(&mut self, _container: &mut Self::Container, _count: usize) {}
+    fn repeated_elements(
+        &self,
+        _container: &Self::Container,
+        _input: &mut Input<'_>,
+        _limit: usize,
+    ) -> usize {
+        0
+    }
 }
 
 impl Output for Vec<Entry> {
@@ -261,17 +269,27 @@ impl<S: Lexical, O: Output> Parser<'_, '_, S, O> {
     fn element(&mut self) -> Result<(), Error> {
         let frame = self.frames.last_mut().unwrap();
         let limit = self.output.skip_elements(&frame.output);
-        if limit != 0 && matches!(self.input.peek(), Some(b'0'..=b'9')) {
-            // Each skipped pair supplies a valid value and a separator.
-            // The state machine still requires a value after the last comma.
-            let count = self.scanner.digit_pairs(&mut self.input, limit);
+        if limit != 0 {
+            // Both scans consume complete values and separators. The state
+            // machine still requires a value after the last comma.
+            let mut count = if matches!(self.input.peek(), Some(b'0'..=b'9')) {
+                self.scanner.digit_pairs(&mut self.input, limit)
+            } else {
+                0
+            };
+            if count == 0 {
+                count = self
+                    .output
+                    .repeated_elements(&frame.output, &mut self.input, limit);
+            }
             if count != 0 {
                 self.output.skipped_elements(&mut frame.output, count);
                 self.whitespace();
             }
         }
         let frame = self.frames.last_mut().unwrap();
-        self.output.element(&mut frame.output);
+        self.output
+            .element(&mut frame.output, self.input.position());
         self.value()
     }
 

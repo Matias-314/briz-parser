@@ -86,6 +86,41 @@ fn bulk_digit_pairs_preserve_positions_and_reject_invalid_remainders() {
 }
 
 #[test]
+fn repeated_elements_preserve_validation_and_selection_boundaries() {
+    let record = r#"{"id":42,"values":[true,3.14,10],"text":"é\n猫"}"#;
+    for separator in [",", " \t,\r\n "] {
+        let prefix = format!("{record}{separator}").repeat(40);
+        for tail in [
+            format!("{record}]"),
+            format!("{record}{separator}]"),
+            format!("{record}x]"),
+            format!("{record}{separator}"),
+            record.replace("42", "01") + "]",
+            record.replace("42", "7") + "]",
+            record.replace("42", "7,\"id\":8") + "]",
+            record.replace("\\n", "\\x") + "]",
+            record.replace("[true", "[[true") + "]",
+        ] {
+            let document = format!("[{prefix}{tail}");
+            for path in ["", "/0/id", "/2", "/39/id", "/40/id", "/41", "/~9"] {
+                check(document.as_bytes(), path, Options::default());
+            }
+            check(
+                document.as_bytes(),
+                "/39/id",
+                Options {
+                    limits: Limits {
+                        max_depth: 2,
+                        ..Limits::default()
+                    },
+                    ..Options::default()
+                },
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires the pinned JSONTestSuite checkout in build/json-test-suite"]
 fn selective_json_test_suite() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

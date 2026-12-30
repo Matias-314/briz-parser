@@ -1,6 +1,6 @@
 use std::{borrow::Cow, fmt};
 
-use ulp_core::Span;
+use ulp_core::{Input, Span};
 
 use crate::parser::{self, Output};
 use crate::scan::Scanner;
@@ -81,6 +81,7 @@ struct Container {
     path: Option<usize>,
     start: usize,
     remaining: Option<usize>,
+    previous_element: usize,
     matched_key: bool,
 }
 
@@ -99,6 +100,7 @@ impl Output for Selection<'_, '_, '_> {
             path,
             start,
             remaining,
+            previous_element: 0,
             matched_key: false,
         }
     }
@@ -130,7 +132,8 @@ impl Output for Selection<'_, '_, '_> {
         });
     }
 
-    fn element(&mut self, container: &mut Container) {
+    fn element(&mut self, container: &mut Container, start: usize) {
+        container.previous_element = start;
         self.next = if container.remaining == Some(0) {
             container.remaining = None;
             container.path.map(|index| index + 1)
@@ -154,5 +157,32 @@ impl Output for Selection<'_, '_, '_> {
         if let Some(remaining) = &mut container.remaining {
             *remaining -= count;
         }
+    }
+
+    fn repeated_elements(
+        &self,
+        container: &Container,
+        input: &mut Input<'_>,
+        limit: usize,
+    ) -> usize {
+        let start = container.previous_element;
+        let end = input.position();
+        let width = end - start;
+        // The preceding element was validated at this same depth, as was its
+        // separator. Exact copies can be consumed up to the selected element.
+        // Small values cost less to parse than to compare here.
+        if start == 0 || width < 32 {
+            return 0;
+        }
+        let pattern = &self.source.as_bytes()[start..end];
+        let span = input.take_prefix(|bytes| {
+            bytes
+                .chunks_exact(width)
+                .take(limit)
+                .take_while(|chunk| *chunk == pattern)
+                .count()
+                * width
+        });
+        (span.end - span.start) / width
     }
 }
