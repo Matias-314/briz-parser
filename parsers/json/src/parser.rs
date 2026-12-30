@@ -23,10 +23,17 @@ pub(crate) struct Frame<T = usize> {
 pub(crate) trait Output {
     type Container;
     fn open(&mut self, start: usize, end: usize, array: bool) -> Self::Container;
-    fn close(&mut self, container: Self::Container, end: usize);
+    fn close(&mut self, container: Self::Container, end: usize, depth: usize);
     fn key(&mut self, container: &mut Self::Container, start: usize, end: usize, escaped: bool);
     fn element(&mut self, _container: &mut Self::Container, _start: usize) {}
     fn leaf(&mut self, start: usize, end: usize, escaped: bool);
+    fn object_tail(
+        &mut self,
+        _container: &mut Self::Container,
+        _input: &mut Input<'_>,
+        _depth: usize,
+    ) {
+    }
     fn skip_elements(&self, _container: &Self::Container) -> usize {
         0
     }
@@ -48,7 +55,7 @@ impl Output for Vec<Entry> {
         self.leaf(start, end, false);
         index
     }
-    fn close(&mut self, container: usize, end: usize) {
+    fn close(&mut self, container: usize, end: usize, _: usize) {
         let next = self.len() as u32;
         self[container].end = end as u32;
         self[container].link = next;
@@ -178,6 +185,11 @@ fn parse_document<S: Lexical, O: Output>(
                 }
             }
             State::ObjectNext => {
+                let depth = parser.frames.len() - 1;
+                let frame = parser.frames.last_mut().unwrap();
+                parser
+                    .output
+                    .object_tail(&mut frame.output, &mut parser.input, depth);
                 if !parser.close(b'}') {
                     parser.expect(b',')?;
                     parser.whitespace();
@@ -313,7 +325,8 @@ impl<S: Lexical, O: Output> Parser<'_, '_, S, O> {
             return false;
         }
         let frame = self.frames.pop().unwrap();
-        self.output.close(frame.output, self.input.position());
+        self.output
+            .close(frame.output, self.input.position(), self.frames.len());
         true
     }
 

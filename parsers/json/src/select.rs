@@ -8,6 +8,8 @@ use crate::strings::decoded_eq;
 use crate::value::{array_index, pointer_tokens};
 use crate::{Error, Options, PointerError, ScanBackend};
 
+const MIN_REUSABLE_BYTES: usize = 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectError {
     Json(Error),
@@ -57,6 +59,7 @@ pub fn select_with_backend<'input>(
         next: tokens.is_ok().then_some(0),
         found: None,
         ambiguous: false,
+        object_tail: None,
     };
     parser::parse_direct(bytes, options, &mut output, &mut Vec::new(), scanner)
         .map_err(SelectError::Json)?;
@@ -75,14 +78,17 @@ struct Selection<'source, 'tokens, 'pointer> {
     next: Option<usize>,
     found: Option<Span>,
     ambiguous: bool,
+    object_tail: Option<(usize, Span)>,
 }
 
 struct Container {
     path: Option<usize>,
     start: usize,
     remaining: Option<usize>,
-    previous_element: usize,
+    // The last element start for arrays and the first member separator for objects.
+    checkpoint: usize,
     matched_key: bool,
+    array: bool,
 }
 
 impl Output for Selection<'_, '_, '_> {
@@ -100,14 +106,41 @@ impl Output for Selection<'_, '_, '_> {
             path,
             start,
             remaining,
-            previous_element: 0,
+            checkpoint: 0,
             matched_key: false,
+            array,
         }
     }
 
-    fn close(&mut self, container: Container, end: usize) {
+    fn close(&mut self, container: Container, end: usize, depth: usize) {
         if container.path == Some(self.tokens.len()) {
             self.found = Some(Span::new(container.start, end));
+        }
+        let start = container.checkpoint;
+        if !container.array && start != 0 && end - start >= MIN_REUSABLE_BYTES {
+            self.object_tail = Some((depth, Span::new(start, end)));
+        }
+    }
+
+    fn object_tail(&mut self, container: &mut Container, input: &mut Input<'_>, depth: usize) {
+        if container.path.is_some() || container.checkpoint != 0 || input.peek() != Some(b',') {
+            return;
+        }
+        container.checkpoint = input.position();
+        if let Some((validated_depth, span)) = self.object_tail {
+            if depth == validated_depth {
+                // This suffix starts between members of a completed object.
+                // An exact match validates the remaining members at the same
+                // depth. Leave the closing brace for the shared grammar.
+                let suffix = &self.source.as_bytes()[span.start..span.end];
+                input.take_prefix(|bytes| {
+                    if bytes.starts_with(suffix) {
+                        suffix.len() - 1
+                    } else {
+                        0
+                    }
+                });
+            }
         }
     }
 
@@ -133,7 +166,7 @@ impl Output for Selection<'_, '_, '_> {
     }
 
     fn element(&mut self, container: &mut Container, start: usize) {
-        container.previous_element = start;
+        container.checkpoint = start;
         self.next = if container.remaining == Some(0) {
             container.remaining = None;
             container.path.map(|index| index + 1)
@@ -165,13 +198,13 @@ impl Output for Selection<'_, '_, '_> {
         input: &mut Input<'_>,
         limit: usize,
     ) -> usize {
-        let start = container.previous_element;
+        let start = container.checkpoint;
         let end = input.position();
         let width = end - start;
         // The preceding element was validated at this same depth, as was its
         // separator. Exact copies can be consumed up to the selected element.
         // Small values cost less to parse than to compare here.
-        if start == 0 || width < 32 {
+        if start == 0 || width < MIN_REUSABLE_BYTES {
             return 0;
         }
         let pattern = &self.source.as_bytes()[start..end];

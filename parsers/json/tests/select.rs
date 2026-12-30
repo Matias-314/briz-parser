@@ -121,6 +121,37 @@ fn repeated_elements_preserve_validation_and_selection_boundaries() {
 }
 
 #[test]
+fn reused_object_suffixes_respect_pointer_matches_depth_and_errors() {
+    let suffix = r#", "payload":[{"message":"a long string with \u00e9 and \n"}], "id":7}"#;
+    let first = format!("{{\"first\":1{suffix}");
+    let second = format!("{{\"first\":2{suffix}");
+    let third = format!("{{\"id\":3{suffix}");
+    for tail in [
+        second.clone(),
+        third,
+        format!("[{second}]"),
+        second.replace("\\u00e9", "\\u0xyz"),
+        second.replace("\"id\":7", "\"id\":07"),
+        second.replace("\"id\":7}", "\"id\":7,}"),
+        second.trim_end_matches('}').to_string(),
+    ] {
+        let document = format!("[{first},{tail}]");
+        for depth in [4, 5, 128] {
+            let options = Options {
+                limits: Limits {
+                    max_depth: depth,
+                    ..Limits::default()
+                },
+                ..Options::default()
+            };
+            for path in ["", "/0/first", "/1", "/1/id", "/1/payload/0/message", "/9"] {
+                check(document.as_bytes(), path, options);
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires the pinned JSONTestSuite checkout in build/json-test-suite"]
 fn selective_json_test_suite() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
