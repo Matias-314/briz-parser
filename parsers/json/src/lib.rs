@@ -2,6 +2,7 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn)]
 
 mod index;
+mod merge;
 mod ndjson;
 mod owned;
 mod parser;
@@ -24,6 +25,7 @@ mod writer;
 use std::{borrow::Cow, fmt};
 use ulp_core::{Limits, Location, Span};
 
+pub use merge::{apply_merge_patch, MergePatchError};
 pub use ndjson::{NdjsonError, NdjsonReader, Record};
 pub use owned::{parse_owned, Number, OwnedValue};
 pub use patch::{apply_patch, PatchError, PatchErrorKind};
