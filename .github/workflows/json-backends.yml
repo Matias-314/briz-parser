@@ -2,7 +2,7 @@ name: JSON backends
 
 on:
   push:
-    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer, perf/mixed-json-selection]
+    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer, perf/mixed-json-selection, perf/varied-json-records]
   workflow_dispatch:
 
 permissions:
