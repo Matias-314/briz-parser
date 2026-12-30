@@ -99,6 +99,29 @@ assert_eq!(data["id"], 42);
 
 `serde::from_value` reutiliza cualquier valor ya validado, incluido un elemento de `JsonReader` o `NdjsonReader`. Los datos se pueden prestar de la entrada cuando su representación lo permite. La comprobación de la sintaxis precede a la conversión de tipos.
 
+## Escribir y editar JSON
+
+`write_compact` y `write_pretty` escriben un valor validado a cualquier `std::io::Write`. Conservan los lexemas de números y cadenas, además del orden de los miembros. La salida formateada usa dos espacios por nivel.
+
+Usa `parse_owned` para obtener un árbol editable que vive independientemente de los bytes originales. Puedes editar un valor con `pointer_mut` o aplicar JSON Patch y JSON Merge Patch.
+
+```rust
+use ulp_json::{apply_merge_patch, apply_patch, parse_owned};
+
+let mut value = parse_owned(br#"{"id":42,"draft":true}"#)?;
+let patch = parse_owned(br#"[{"op":"replace","path":"/id","value":43}]"#)?;
+let merge = parse_owned(br#"{"draft":null,"title":"Briz"}"#)?;
+apply_patch(&mut value, &patch)?;
+apply_merge_patch(&mut value, &merge)?;
+
+let mut output = Vec::new();
+value.write_compact(&mut output)?;
+assert_eq!(output, br#"{"id":43,"title":"Briz"}"#);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Un parche fallido conserva el árbol original. Cuando un parche intenta editar una clave duplicada, devuelve un error de ambigüedad. Las operaciones `test` comparan números de manera exacta y objetos por clave.
+
 ## Pruebas y benchmarks
 
 ```sh

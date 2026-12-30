@@ -110,3 +110,9 @@ Cada registro expone su línea física y su offset absoluto. Los diagnósticos J
 `JsonReader<R: BufRead>` delimita documentos separados por espacios o elementos de un array según el modo seleccionado. La delimitación conserva el estado de comillas, escapes y profundidad entre bloques de E/S. Cada valor se valida con la gramática compartida antes de exponerlo. El lector presta el documento hasta el siguiente avance y reutiliza el buffer y `Session`. Los errores terminan el lector y el fin de un array solo se confirma tras comprobar el cierre y el resto de la entrada. El límite de bytes se aplica al valor individual.
 
 El módulo opcional `serde` convierte valores directamente desde la cinta. Las secuencias y los mapas avanzan por los offsets de sus subárboles, y los errores de conversión conservan el intervalo más específico disponible. La gramática y la validación del texto de entrada siguen en `ulp-json`.
+
+## Escritura y edición
+
+La escritura de valores prestados usa el texto que ya validó la gramática. El formateador conserva los lexemas y cambia solo los espacios fuera de cadenas. El árbol editable contiene cadenas decodificadas y conserva el texto de cada número. Su escritor recorre los contenedores con una pila y escapa las cadenas al emitirlas.
+
+JSON Patch resuelve rutas con las mismas reglas de JSON Pointer que la cinta. Las seis operaciones se aplican a una copia transaccional y el resultado se publica al completar el parche. La operación `remove` sobre la raíz produce `null`. La comparación de `test` evalúa números decimales sin convertirlos a flotantes, y compara las claves de objetos sin depender del orden. JSON Merge Patch elimina miembros de objeto con valores `null` y reemplaza arrays como unidades. Las claves duplicadas en un objeto que se fusiona se rechazan cuando la operación necesita resolverlas.

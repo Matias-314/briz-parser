@@ -207,3 +207,7 @@ cargo test -p ulp-json --test conformance json_test_suite -- --ignored --nocaptu
 ```
 
 Las cuatro rutas comparan los valores, intervalos y diagnósticos de los 318 archivos. Briz acepta los 95 casos válidos, rechaza los 188 inválidos y coincide en los 35 dependientes de la implementación (10 aceptados, 25 rechazados). [JSONTestSuite](https://github.com/nst/JSONTestSuite/tree/1ef36fa01286573e846ac449e8683f8833c5b26a)
+
+## Escritura y parches
+
+`cargo run --locked --release -p ulp-json --example write_patch_throughput` mide escritura compacta y formateada sobre un documento de 25 000 registros. Las cuatro rutas verifican los mismos bytes de salida y el caudal usa el tamaño del documento de entrada. La medición de JSON Patch y Merge Patch incluye la copia transaccional para una edición de metadatos en ese mismo árbol.
