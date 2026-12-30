@@ -17,6 +17,7 @@ mod strings;
 #[allow(unsafe_code)]
 mod utf8;
 mod value;
+mod writer;
 
 use std::{borrow::Cow, fmt};
 use ulp_core::{Limits, Location, Span};
@@ -26,6 +27,7 @@ pub use scan::ScanBackend;
 pub use select::{select, select_with_backend, SelectError};
 pub use stream::{JsonReader, StreamError, StreamValue};
 pub use value::{Kind, PointerError, Value};
+pub use writer::{write_compact, write_pretty};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
