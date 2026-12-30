@@ -2,7 +2,7 @@ name: JSON backends
 
 on:
   push:
-    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer]
+    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer, perf/mixed-json-selection]
   workflow_dispatch:
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
           zig_path=$(build/zig-env/bin/python -c 'from pathlib import Path; import ziglang; print(Path(ziglang.__file__).with_name("zig"))')
           python3 benchmarks/run.py --zig "$zig_path"
       - name: Benchmark selective lookup and NDJSON
-        if: runner.os == 'Linux'
+        shell: bash
         run: |
           cargo run --locked --release -p ulp-json --example selective_throughput
           cargo run --locked --release -p ulp-json --example ndjson_throughput

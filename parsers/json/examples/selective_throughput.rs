@@ -1,4 +1,4 @@
-use std::{hint::black_box, time::Instant};
+use std::{fmt::Write, hint::black_box, time::Instant};
 
 use ulp_json::{parse_with_backend, select_with_backend, Options, ScanBackend};
 
@@ -71,6 +71,19 @@ fn main() {
     }
     records.push(b']');
 
+    let mut distinct_records = String::from("[");
+    for index in 0..35_000 {
+        if index != 0 {
+            distinct_records.push(',');
+        }
+        write!(
+            distinct_records,
+            "{{\"id\":{index},\"values\":[true,3.14,10],\"active\":true,\"text\":\"plain and escaped \\n text\"}}"
+        )
+        .unwrap();
+    }
+    distinct_records.push(']');
+
     for path in ["/ratings/0", "/ratings/999999", "/missing"] {
         compare("compact ratings", &ratings, path, ScanBackend::Auto);
     }
@@ -82,5 +95,13 @@ fn main() {
     );
     for path in ["/0/id", "/34999/id", "/35000/id"] {
         compare("mixed records", &records, path, ScanBackend::Auto);
+    }
+    for path in ["/0/id", "/34999/id", "/35000/id"] {
+        compare(
+            "distinct records",
+            distinct_records.as_bytes(),
+            path,
+            ScanBackend::Auto,
+        );
     }
 }
