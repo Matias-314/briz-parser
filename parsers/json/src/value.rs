@@ -174,7 +174,7 @@ impl<'input, 'tape> Value<'input, 'tape> {
         }))
     }
 
-    fn member_values(self) -> Option<impl Iterator<Item = (Self, Self)>> {
+    pub(crate) fn member_values(self) -> Option<impl Iterator<Item = (Self, Self)>> {
         if self.kind() != Kind::Object {
             return None;
         }

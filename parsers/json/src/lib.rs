@@ -10,6 +10,8 @@ mod record;
 #[allow(unsafe_code)]
 mod scan;
 mod select;
+#[cfg(feature = "serde")]
+pub mod serde;
 mod strings;
 #[allow(unsafe_code)]
 mod utf8;
