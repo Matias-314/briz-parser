@@ -180,6 +180,8 @@ La comparación usa `parse` + `pointer` y `select`, con el mismo backend y la mi
 
 Las puntuaciones ejercitan el caso de enteros compactos que se puede validar por bloques. Los factores varían con la carga, el backend y el coste de construir la cinta completa. Los registros mixtos ejercitan la gramática general.
 
+El ejemplo conserva la carga original de registros mixtos, que repite el mismo objeto. Añade dos cargas de 35 000 registros. La primera cambia el `id` de cada objeto y conserva los demás miembros. La segunda cambia también los booleanos, algunos números y el texto. Las tres consultan el primer registro, el último y un índice ausente.
+
 ## Conformidad de Briz
 
 Desde la raíz, con Git y Rust instalados:

@@ -72,17 +72,28 @@ fn main() {
     records.push(b']');
 
     let mut distinct_records = String::from("[");
+    let mut varied_records = String::from("[");
     for index in 0..35_000 {
         if index != 0 {
             distinct_records.push(',');
+            varied_records.push(',');
         }
         write!(
             distinct_records,
             "{{\"id\":{index},\"values\":[true,3.14,10],\"active\":true,\"text\":\"plain and escaped \\n text\"}}"
         )
         .unwrap();
+        write!(
+            varied_records,
+            "{{\"id\":{index},\"values\":[{},3.14,{}],\"active\":{},\"text\":\"event {index} \\n text\"}}",
+            index % 3 == 0,
+            index % 100,
+            index % 2 == 0,
+        )
+        .unwrap();
     }
     distinct_records.push(']');
+    varied_records.push(']');
 
     for path in ["/ratings/0", "/ratings/999999", "/missing"] {
         compare("compact ratings", &ratings, path, ScanBackend::Auto);
@@ -100,6 +111,14 @@ fn main() {
         compare(
             "distinct records",
             distinct_records.as_bytes(),
+            path,
+            ScanBackend::Auto,
+        );
+    }
+    for path in ["/0/id", "/34999/id", "/35000/id"] {
+        compare(
+            "varied records",
+            varied_records.as_bytes(),
             path,
             ScanBackend::Auto,
         );
