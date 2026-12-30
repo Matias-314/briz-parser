@@ -102,6 +102,9 @@ pub(crate) fn parse_into<'input>(
     session.frames.clear();
     let source = validate_source(bytes, options, session.scanner)?;
     let tape = &mut session.tape;
+    if tape.capacity() == 0 && bytes.len() >= 16 * 1024 {
+        tape.reserve(tape_capacity_hint(bytes));
+    }
     let frames = &mut session.frames;
     match (session.mode, session.scanner) {
         (ParseMode::Indexed, scanner) => {
@@ -117,6 +120,32 @@ pub(crate) fn parse_into<'input>(
         (ParseMode::Direct, scanner) => parse_direct(bytes, options, tape, frames, scanner)?,
     }
     Ok(source)
+}
+
+fn tape_capacity_hint(bytes: &[u8]) -> usize {
+    const SAMPLE: usize = 512;
+    const MAX_ENTRIES: u64 = 256 * 1024;
+    let mut separators = 0u64;
+    let mut quoted = false;
+    let mut escaped = false;
+    for &byte in &bytes[..SAMPLE] {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+        } else if byte == b'"' {
+            quoted = true;
+        } else if matches!(byte, b'{' | b'[' | b':' | b',') {
+            separators += 1;
+        }
+    }
+    // Estimate tape entries from the initial structure. The bounded hint
+    // avoids repeated growth on dense inputs and remains cheap to overestimate.
+    (separators * bytes.len() as u64 / SAMPLE as u64).min(MAX_ENTRIES) as usize
 }
 
 pub(crate) fn validate_source(
@@ -422,33 +451,53 @@ impl<S: Lexical, O: Output> Parser<'_, '_, S, O> {
         }
     }
 
-    fn digits(&mut self) -> Result<(), Error> {
-        let digits = self.input.take_while(|byte| byte.is_ascii_digit());
-        if digits.start == digits.end {
-            return Err(self.at(ErrorKind::Number));
-        }
-        Ok(())
-    }
-
     fn number(&mut self) -> Result<(), Error> {
-        self.input.consume(b'-');
-        if self.input.consume(b'0') {
-            if matches!(self.input.peek(), Some(b'0'..=b'9')) {
-                return Err(self.at(ErrorKind::Number));
-            }
+        let mut complete = false;
+        self.input.take_prefix(|bytes| {
+            let (length, valid) = number_prefix(bytes);
+            complete = valid;
+            length
+        });
+        if complete {
+            Ok(())
         } else {
-            self.digits()?;
+            Err(self.at(ErrorKind::Number))
         }
-        if self.input.consume(b'.') {
-            self.digits()?;
-        }
-        if matches!(self.input.peek(), Some(b'e' | b'E')) {
-            self.input.advance();
-            if matches!(self.input.peek(), Some(b'+' | b'-')) {
-                self.input.advance();
-            }
-            self.digits()?;
-        }
-        Ok(())
     }
+}
+
+// Return the first byte after the number or the original diagnostic position.
+fn number_prefix(bytes: &[u8]) -> (usize, bool) {
+    let mut end = usize::from(bytes.first() == Some(&b'-'));
+    if bytes.get(end) == Some(&b'0') {
+        end += 1;
+        if matches!(bytes.get(end), Some(b'0'..=b'9')) {
+            return (end, false);
+        }
+    } else if !number_digits(bytes, &mut end) {
+        return (end, false);
+    }
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        if !number_digits(bytes, &mut end) {
+            return (end, false);
+        }
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        end += 1;
+        end += usize::from(matches!(bytes.get(end), Some(b'+' | b'-')));
+        if !number_digits(bytes, &mut end) {
+            return (end, false);
+        }
+    }
+    (end, true)
+}
+
+fn number_digits(bytes: &[u8], end: &mut usize) -> bool {
+    let count = bytes[*end..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    *end += count;
+    count != 0
 }
