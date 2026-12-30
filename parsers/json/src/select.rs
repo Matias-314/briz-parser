@@ -3,13 +3,15 @@ use std::{borrow::Cow, fmt};
 use ulp_core::{Input, Span};
 
 use crate::parser::{self, Output};
+#[cfg(target_arch = "x86_64")]
+use crate::record::RecordCache;
 use crate::scan::Scanner;
 use crate::strings::decoded_eq;
 use crate::value::{array_index, pointer_tokens};
 use crate::{Error, Options, PointerError, ScanBackend};
 
 const MIN_REUSABLE_BYTES: usize = 32;
-const REUSE_PROBES: u8 = 4;
+const REUSE_PROBES: u8 = 12;
 const REUSE_INTERVAL: u8 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +64,9 @@ pub fn select_with_backend<'input>(
         found: None,
         ambiguous: false,
         object_tail: None,
-        track_next_object: false,
+        next_array: None,
+        #[cfg(target_arch = "x86_64")]
+        records: RecordCache::new(scanner),
     };
     parser::parse_direct(bytes, options, &mut output, &mut Vec::new(), scanner)
         .map_err(SelectError::Json)?;
@@ -82,7 +86,9 @@ struct Selection<'source, 'tokens, 'pointer> {
     found: Option<Span>,
     ambiguous: bool,
     object_tail: Option<ObjectTail>,
-    track_next_object: bool,
+    next_array: Option<usize>,
+    #[cfg(target_arch = "x86_64")]
+    records: RecordCache,
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +116,11 @@ impl Output for Selection<'_, '_, '_> {
 
     fn open(&mut self, start: usize, _: usize, array: bool) -> Container {
         let path = self.next.take();
-        let track_next_object = std::mem::take(&mut self.track_next_object);
+        let owner = self.next_array.take().filter(|_| !array && path.is_none());
+        #[cfg(target_arch = "x86_64")]
+        if let Some(owner) = owner {
+            self.records.open(owner, start);
+        }
         let remaining = if array {
             path.and_then(|index| self.tokens.get(index))
                 .and_then(|token| array_index(token))
@@ -123,13 +133,15 @@ impl Output for Selection<'_, '_, '_> {
             remaining,
             checkpoint: 0,
             matched_key: false,
-            track_tail: track_next_object && !array && path.is_none(),
+            track_tail: owner.is_some(),
             reused_tail: false,
             reuse_probe: 0,
         }
     }
 
     fn close(&mut self, container: Container, end: usize, depth: usize) {
+        #[cfg(target_arch = "x86_64")]
+        self.records.close(container.start, end);
         if container.path == Some(self.tokens.len()) {
             self.found = Some(Span::new(container.start, end));
         }
@@ -190,7 +202,8 @@ impl Output for Selection<'_, '_, '_> {
 
     fn element(&mut self, container: &mut Container, start: usize, object: bool) {
         container.checkpoint = start;
-        self.track_next_object = object && container.reuse_probe < REUSE_PROBES;
+        self.next_array =
+            (object && container.reuse_probe < REUSE_PROBES).then_some(container.start);
         self.next = if container.remaining == Some(0) {
             container.remaining = None;
             container.path.map(|index| index + 1)
@@ -201,6 +214,8 @@ impl Output for Selection<'_, '_, '_> {
     }
 
     fn leaf(&mut self, start: usize, end: usize, _: bool) {
+        #[cfg(target_arch = "x86_64")]
+        self.records.leaf(Span::new(start, end));
         if self.next.take() == Some(self.tokens.len()) {
             self.found = Some(Span::new(start, end));
         }
@@ -217,7 +232,7 @@ impl Output for Selection<'_, '_, '_> {
     }
 
     fn repeated_elements(
-        &self,
+        &mut self,
         container: &mut Container,
         input: &mut Input<'_>,
         limit: usize,
@@ -250,6 +265,12 @@ impl Output for Selection<'_, '_, '_> {
         let mut count = (span.end - span.start) / width;
         if count == 0 {
             count = self.repeated_integer_records(start, input, limit);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if count == 0 {
+            count =
+                self.records
+                    .consume(self.source.as_bytes(), container.start, start, input, limit);
         }
         if count != 0
             || self

@@ -192,6 +192,50 @@ fn selection_handles_arrays_that_switch_between_varied_and_repeated_records() {
 }
 
 #[test]
+fn varied_record_layouts_preserve_lexical_errors_and_selected_values() {
+    let record = |id: usize| {
+        format!(
+            r#"{{"id":{id},"name":"café event {id} \n end","values":[{},-3.14e+2,{}],"active":{}}}"#,
+            id % 3 == 0,
+            id % 100,
+            id % 2 == 0,
+        )
+    };
+    let mut prefix = String::from("[");
+    for id in 100..230 {
+        prefix.push_str(&record(id));
+        prefix.push(',');
+    }
+    let target = record(230);
+    for record in [
+        target.clone(),
+        target.replace("230,", "030,"),
+        target.replace("-3.14e+2", "-3.14e+x"),
+        target.replace("-3.14e+2", "-0.14e+0"),
+        target.replace("event 230", "event \u{0001}30"),
+        target.replace("event 230", "event \\30"),
+        target.replace("event 230", "event \"30"),
+        target.replace("\\n", "\\z"),
+        target.replace("\\n", "\\t"),
+        target.replace("[false", "[[false"),
+        target.replace("\"active\":true", "\"active\":null"),
+    ] {
+        let document = format!("{prefix}{record},{}]", target);
+        for path in [
+            "",
+            "/0/id",
+            "/43/name",
+            "/130/id",
+            "/131/active",
+            "/132",
+            "/~9",
+        ] {
+            check(document.as_bytes(), path, Options::default());
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires the pinned JSONTestSuite checkout in build/json-test-suite"]
 fn selective_json_test_suite() {
     let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

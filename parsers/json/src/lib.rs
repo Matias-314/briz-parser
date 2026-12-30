@@ -4,6 +4,9 @@
 mod index;
 mod ndjson;
 mod parser;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod record;
 #[allow(unsafe_code)]
 mod scan;
 mod select;

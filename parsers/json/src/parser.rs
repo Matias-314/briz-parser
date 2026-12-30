@@ -39,7 +39,7 @@ pub(crate) trait Output {
     }
     fn skipped_elements(&mut self, _container: &mut Self::Container, _count: usize) {}
     fn repeated_elements(
-        &self,
+        &mut self,
         _container: &mut Self::Container,
         _input: &mut Input<'_>,
         _limit: usize,
