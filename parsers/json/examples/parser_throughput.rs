@@ -47,7 +47,12 @@ fn main() {
         "twitter.json",
         "long-strings.json",
     ] {
-        let bytes = std::fs::read(fixtures.join(file)).unwrap();
+        let path = if file == "twitter.json" {
+            fixtures.join("../simdjson/jsonexamples/twitter.json")
+        } else {
+            fixtures.join(file)
+        };
+        let bytes = std::fs::read(path).unwrap();
         let mut session = Session::default();
         measure(&format!("{file} cold DOM"), &bytes, |input| {
             black_box(parse(input).unwrap());
