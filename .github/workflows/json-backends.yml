@@ -2,7 +2,7 @@ name: JSON backends
 
 on:
   push:
-    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer, perf/mixed-json-selection, perf/varied-json-records, feat/serde-json-stream]
+    branches: [feat/avx2-json, feat/simd-structural-index, feat/selective-json-pointer, perf/mixed-json-selection, perf/varied-json-records, feat/serde-json-stream, feat/json-write-patch]
   workflow_dispatch:
 
 permissions:
@@ -21,13 +21,15 @@ jobs:
       BRIZ_EXPECT_BACKEND: avx2
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Install Rust and load the pinned conformance corpus
+      - name: Install Rust and load the pinned conformance suites
         shell: bash
         run: |
           rustup toolchain install 1.86.0 --profile minimal
           rustup override set 1.86.0
           git -c core.autocrlf=false clone --quiet https://github.com/nst/JSONTestSuite.git build/json-test-suite
           git -C build/json-test-suite checkout --quiet --detach 1ef36fa01286573e846ac449e8683f8833c5b26a
+          git -c core.autocrlf=false clone --quiet https://github.com/json-patch/json-patch-tests.git build/json-patch-tests
+          git -C build/json-patch-tests checkout --quiet --detach 2a928f9044aad35c74e2788d498bcf2c6b91adea
       - name: Compare backend results and diagnostics
         shell: bash
         run: |
@@ -57,7 +59,7 @@ jobs:
           "$venv_python" -m pip install --disable-pip-version-check ziglang==0.15.2
           zig_path=$("$venv_python" -c 'import os, ziglang; from pathlib import Path; print(Path(ziglang.__file__).with_name("zig.exe" if os.name == "nt" else "zig"))')
           "$venv_python" benchmarks/run.py --zig "$zig_path"
-      - name: Benchmark selective lookup and NDJSON
+      - name: Benchmark selection, streaming, writing and patches
         shell: bash
         run: |
           if [[ "$GITHUB_REF_NAME" == perf/varied-json-records ]]; then
@@ -70,6 +72,7 @@ jobs:
           echo 'Current selection'
           cargo run --locked --release -p ulp-json --example selective_throughput
           cargo run --locked --release -p ulp-json --features serde --example ndjson_throughput
+          cargo run --locked --release -p ulp-json --example write_patch_throughput
       - name: Upload the benchmark results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
